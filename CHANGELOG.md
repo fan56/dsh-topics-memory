@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Add Apache-2.0 LICENSE file (package.json previously declared MIT without license text)
+
 ## 0.25.1 - 2026-10-19
 
 - fix: start the boot chain (pull → replay-distill → consolidation → TTL

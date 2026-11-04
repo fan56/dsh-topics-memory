@@ -240,4 +240,4 @@ This project's shape is directly inspired and supported by:
 
 ## License
 
-MIT
+Apache-2.0

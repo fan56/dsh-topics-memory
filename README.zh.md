@@ -233,4 +233,4 @@ dsh plugin --profile <name> remove @aiwayds/dsh-topics-memory
 
 ## License
 
-MIT
+Apache-2.0
