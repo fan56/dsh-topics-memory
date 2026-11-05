@@ -4,6 +4,7 @@
 
 ### Changed
 
+- devDeps `@deepseek-ai/*` closure ride: `0.2.1-rc.5` → `0.2.2-rc.1` (15 packages: agent, attachment, brand, commands, llm, scope, sandbox, session, settings, skill, system-prompt, timeout, tools, user-approval, util-values; `dsh-invariants` stays `0.2.0-rc.2` — no 0.2.2-rc.1 of it exists on npm). `@deepseek-ai/schemastery` follows the closure `3.18.4` → `3.19.0` (the rc.1 closure peers `~3.19.0`, keeping one copy and one type graph). Peer-dependency floors untouched. CI/release host resolution already newest-of(latest/next) with the prerelease-aware comparator — no workflow change this wave. Full suite against the rc.1 dev closure: tsc check clean, 543 pass / 0 fail / 1 skipped, real-host smoke boot PASS.
 - Add Apache-2.0 LICENSE file (package.json previously declared MIT without license text)
 
 ## 0.25.1 - 2026-10-19
