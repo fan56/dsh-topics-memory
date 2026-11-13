@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: npm packaged upgrade regression test (pnpm 11 strictDepBuilds, see dsh-subagent-registry#10)
+
 ### Changed
 
 - devDeps `@deepseek-ai/*` closure ride: `0.2.2-rc.1` → `0.2.2-rc.2` (15 packages: agent, attachment, brand, commands, llm, scope, sandbox, session, settings, skill, system-prompt, timeout, tools, user-approval, util-values; `dsh-invariants` stays `0.2.0-rc.2`). Peer-dependency floors untouched (the host preflight's `includePrerelease` semantics already satisfy the new rc).
