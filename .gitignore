@@ -3,3 +3,6 @@ node_modules/
 *.tgz
 .DS_Store
 .wayfinder/
+
+# local verification/proof artifacts — never commit, never upload
+.proof/
