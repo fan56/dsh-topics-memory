@@ -218,7 +218,7 @@ const TOPICS_CSS = `
 .tmm-panel .tmm-ws-head:hover{color:var(--tmm-text)}
 .tmm-panel .tmm-ws-head code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--tmm-text);font-size:12px;background:var(--tmm-bg-elev);padding:1px 8px;border-radius:4px}
 .tmm-panel .tmm-ws-count{margin-left:auto;color:var(--tmm-text-faint);font-size:12px}
-.tmm-panel .tmm-topic-row{background:#1a1e27;border:1px solid #232838;border-radius:6px;margin-bottom:6px;overflow:hidden}
+.tmm-panel .tmm-topic-row{background:var(--tmm-bg-elev);border:1px solid var(--tmm-border);border-radius:6px;margin-bottom:6px;overflow:hidden}
 .tmm-panel .tmm-topic-grid{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto auto 26px;gap:12px;align-items:center;padding:10px 16px;cursor:pointer}
 .tmm-panel .tmm-topic-grid:hover{background:var(--tmm-bg-hover)}
 .tmm-panel .tmm-topic-title{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -230,13 +230,13 @@ const TOPICS_CSS = `
 .tmm-panel .tmm-tag-unknown{background:var(--tmm-bg-hover);color:var(--tmm-text-dim)}
 .tmm-panel .tmm-topic-chev{display:inline-flex;color:var(--tmm-text-faint);transition:transform .15s}
 .tmm-panel .tmm-topic-row.tmm-open .tmm-topic-chev{transform:rotate(90deg)}
-.tmm-panel .tmm-topic-detail{border-top:1px solid #232838;padding:16px;background:var(--tmm-bg-elev)}
+.tmm-panel .tmm-topic-detail{border-top:1px solid var(--tmm-border);padding:16px;background:var(--tmm-bg-elev)}
 .tmm-panel .tmm-detail-grid{display:grid;grid-template-columns:1.4fr 1fr;gap:16px}
 .tmm-panel .tmm-sec-title{font-size:11px;color:var(--tmm-text-faint);letter-spacing:1px;margin:8px 0 4px;text-transform:uppercase}
 .tmm-panel .tmm-reflist{display:flex;flex-wrap:wrap;gap:6px}
 .tmm-panel .tmm-reflist span{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--tmm-accent);background:var(--tmm-accent-soft);border-radius:4px;padding:2px 8px;word-break:break-all}
 .tmm-panel .tmm-reflist .tmm-none{color:var(--tmm-text-faint);background:var(--tmm-bg-hover)}
-.tmm-panel .tmm-concl{font-size:13px;color:var(--tmm-text);background:#1a1e27;border-radius:6px;padding:10px 12px}
+.tmm-panel .tmm-concl{font-size:13px;color:var(--tmm-text);background:var(--tmm-bg-elev);border-radius:6px;padding:10px 12px}
 .tmm-panel .tmm-gitlog{list-style:none;font-size:12px}
 .tmm-panel .tmm-gitlog li{display:flex;gap:10px;padding:4px 0;color:var(--tmm-text-dim)}
 .tmm-panel .tmm-gitlog .tmm-hash{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#d9a13c;font-size:11px}

@@ -281,6 +281,16 @@ interface GraphDomElement {
   getBoundingClientRect(): GraphRect
   setPointerCapture?(pointerId: number): void
   releasePointerCapture?(pointerId: number): void
+  addEventListener?(type: 'wheel', listener: (event: GraphWheelEvent) => void, options?: { passive: boolean }): void
+  removeEventListener?(type: 'wheel', listener: (event: GraphWheelEvent) => void): void
+}
+
+/** The wheel-event slice the zoom handler needs (no DOM lib in tsconfig). */
+interface GraphWheelEvent {
+  clientX: number
+  clientY: number
+  deltaY: number
+  preventDefault(): void
 }
 
 interface GraphPointerEvent {
@@ -317,6 +327,26 @@ interface DragState {
   moved: boolean
 }
 
+/** Zoom/pan viewport for the graph canvas, applied as a CSS transform on the SVG wrapper. */
+interface GraphView {
+  scale: number
+  tx: number
+  ty: number
+}
+
+const GRAPH_VIEW_MIN = 0.35
+const GRAPH_VIEW_MAX = 3
+
+/** Background press: drag empty canvas space to pan the view. */
+interface PanState {
+  pointerId: number
+  startX: number
+  startY: number
+  startTx: number
+  startTy: number
+  moved: boolean
+}
+
 /** Pointer movement below this distance is a click, not a drag. */
 export function hasCrossedGraphDragThreshold(
   drag: Pick<DragState, 'startX' | 'startY'>,
@@ -337,14 +367,20 @@ function closestNode(target: GraphDomElement): GraphDomElement | null {
   return target.closest?.('[data-node-id]') ?? null
 }
 
-function clientToGraphPoint(svg: GraphDomElement, clientX: number, clientY: number): GraphPoint {
+function clientToGraphPoint(svg: GraphDomElement, clientX: number, clientY: number, view: GraphView = { scale: 1, tx: 0, ty: 0 }): GraphPoint {
   const rect = svg.getBoundingClientRect()
-  const scale = Math.min(rect.width / GRAPH_WIDTH, rect.height / GRAPH_HEIGHT) || 1
-  const offsetX = (rect.width - GRAPH_WIDTH * scale) / 2
-  const offsetY = (rect.height - GRAPH_HEIGHT * scale) / 2
+  // The SVG wrapper carries a CSS translate+scale transform, so the measured
+  // rect is the transformed one — divide the view out before the fit math.
+  const rx = (clientX - rect.left) / view.scale
+  const ry = (clientY - rect.top) / view.scale
+  const width = rect.width / view.scale
+  const height = rect.height / view.scale
+  const scale = Math.min(width / GRAPH_WIDTH, height / GRAPH_HEIGHT) || 1
+  const offsetX = (width - GRAPH_WIDTH * scale) / 2
+  const offsetY = (height - GRAPH_HEIGHT * scale) / 2
   return {
-    x: Math.max(24, Math.min(GRAPH_WIDTH - 24, (clientX - rect.left - offsetX) / scale)),
-    y: Math.max(52, Math.min(GRAPH_HEIGHT - 30, (clientY - rect.top - offsetY) / scale)),
+    x: Math.max(24, Math.min(GRAPH_WIDTH - 24, (rx - offsetX) / scale)),
+    y: Math.max(52, Math.min(GRAPH_HEIGHT - 30, (ry - offsetY) / scale)),
   }
 }
 
@@ -363,15 +399,18 @@ const GRAPH_CSS = `
 .tmm-graph-legend-dot{width:8px;height:8px;border-radius:50%;background:#54d68a}
 .tmm-graph-layout{display:flex;align-items:flex-start;flex-wrap:wrap;gap:16px;max-width:1280px}
 .tmm-graph-main{flex:1 1 640px;min-width:0}
-.tmm-graph-canvas{position:relative;overflow:hidden;border:1px solid var(--tmm-border);border-radius:var(--tmm-radius);background:#101418}
+.tmm-graph-canvas{position:relative;overflow:hidden;border:1px solid var(--tmm-border);border-radius:var(--tmm-radius);background:var(--tmm-bg-elev);touch-action:none}
 .tmm-graph-svg{display:block;width:100%;height:520px;touch-action:none;user-select:none}
 .tmm-graph-edge{stroke-width:1.4;stroke-opacity:.5;transition:stroke-opacity .15s}
 .tmm-graph-edge.is-dim{stroke-opacity:.06}
 .tmm-graph-edge.is-hot{stroke-width:2;stroke-opacity:.95}
 .tmm-graph-node{cursor:grab;outline:none;transition:opacity .15s}
 .tmm-graph-node:active{cursor:grabbing}
-.tmm-graph-node circle{stroke:#101418;stroke-width:1.5}
-.tmm-graph-node text{fill:#aeb9c4;font-size:11px;text-anchor:middle;pointer-events:none;paint-order:stroke;stroke:#101418;stroke-width:3px;stroke-linejoin:round}
+.tmm-graph-node circle{stroke:var(--tmm-bg-elev);stroke-width:1.5}
+.tmm-graph-node text{fill:var(--tmm-text-dim);font-size:11px;text-anchor:middle;pointer-events:none;paint-order:stroke;stroke:var(--tmm-bg-elev);stroke-width:3px;stroke-linejoin:round}
+.tmm-graph-reset{appearance:none;border:1px solid var(--tmm-border);background:var(--tmm-bg-elev);color:var(--tmm-text);font:inherit;font-size:12px;padding:5px 12px;border-radius:var(--tmm-radius-sm);cursor:pointer}
+.tmm-graph-reset:hover{border-color:var(--tmm-accent);color:var(--tmm-accent)}
+.tmm-graph-zoom-hint{color:var(--tmm-text-faint);font-size:12px;white-space:nowrap}
 .tmm-graph-node.is-dim{opacity:.12}
 .tmm-graph-node.is-hot circle{stroke:#f5a623;stroke-width:2.5}
 .tmm-graph-node.is-hot text{fill:#ffd27a}
@@ -405,10 +444,14 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
   const [positions, setPositions] = React.useState<ReadonlyMap<string, GraphPoint>>(new Map())
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [hover, setHover] = React.useState<HoverState | null>(null)
+  const [view, setView] = React.useState<GraphView>({ scale: 1, tx: 0, ty: 0 })
   const mounted = React.useRef(true)
   const requestSeq = React.useRef(0)
   const positionsRef = React.useRef<ReadonlyMap<string, GraphPoint>>(new Map())
   const dragRef = React.useRef<DragState | null>(null)
+  const panRef = React.useRef<PanState | null>(null)
+  const viewRef = React.useRef<GraphView>({ scale: 1, tx: 0, ty: 0 })
+  const canvasRef = React.useRef<GraphDomElement | null>(null)
   const suppressClickRef = React.useRef<string | null>(null)
   const layoutCache = React.useRef<{ graph: GraphData; layout: GraphLayout } | null>(null)
 
@@ -439,8 +482,36 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
       mounted.current = false
       requestSeq.current += 1
       dragRef.current = null
+      panRef.current = null
     }
   }, [])
+
+  // Wheel zoom, anchored at the cursor. A native non-passive listener is
+  // required: React registers wheel handlers as passive, so preventDefault
+  // (keeping the host page from scrolling under the canvas) would be ignored.
+  React.useEffect(() => {
+    const el = canvasRef.current
+    if (el === null || typeof el.addEventListener !== 'function') return
+    const onWheel = (event: GraphWheelEvent): void => {
+      event.preventDefault()
+      const current = viewRef.current
+      const rect = el.getBoundingClientRect()
+      const cx = event.clientX - rect.left
+      const cy = event.clientY - rect.top
+      const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15
+      const scale = Math.min(GRAPH_VIEW_MAX, Math.max(GRAPH_VIEW_MIN, current.scale * factor))
+      const tx = cx - ((cx - current.tx) / current.scale) * scale
+      const ty = cy - ((cy - current.ty) / current.scale) * scale
+      const next = { scale, tx, ty }
+      viewRef.current = next
+      setView(next)
+    }
+    const addListener = el.addEventListener
+    const removeListener = el.removeEventListener
+    if (typeof addListener !== 'function' || typeof removeListener !== 'function') return
+    addListener('wheel', onWheel, { passive: false })
+    return () => { removeListener('wheel', onWheel) }
+  }, [state.status])
 
   const graph = state.status === 'ready' ? state.data as GraphData : undefined
   if (graph !== undefined && layoutCache.current?.graph !== graph) {
@@ -478,12 +549,43 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
     const element = closestNode(event.target)
     const id = element?.getAttribute('data-node-id')
     const svg = event.currentTarget.querySelector('svg')
-    if (id == null || svg === null || layout === undefined) return
+    if (id == null || svg === null || layout === undefined) {
+      // Background press: drag empty canvas space to pan the view.
+      if (event.currentTarget === canvasRef.current || canvasRef.current === null) {
+        panRef.current = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          startTx: viewRef.current.tx,
+          startTy: viewRef.current.ty,
+          moved: false,
+        }
+      }
+      return
+    }
+    panRef.current = null
     dragRef.current = { id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false }
     suppressClickRef.current = null
   }
 
   function onPointerMove(event: GraphPointerEvent): void {
+    const pan = panRef.current
+    if (pan !== null && pan.pointerId === event.pointerId) {
+      if (typeof event.buttons === 'number' && (event.buttons & 1) === 0) {
+        panRef.current = null
+        return
+      }
+      if (!pan.moved && Math.hypot(event.clientX - pan.startX, event.clientY - pan.startY) < 3) return
+      pan.moved = true
+      const next = {
+        scale: viewRef.current.scale,
+        tx: pan.startTx + (event.clientX - pan.startX),
+        ty: pan.startTy + (event.clientY - pan.startY),
+      }
+      viewRef.current = next
+      setView(next)
+      return
+    }
     const drag = dragRef.current
     if (drag !== null && drag.pointerId === event.pointerId) {
       // Before capture arms, a pointerup outside the canvas never reaches us;
@@ -501,7 +603,7 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
         setHover(null)
         try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch { /* delegated dragging still works without capture */ }
       }
-      const point = clientToGraphPoint(svg, event.clientX, event.clientY)
+      const point = clientToGraphPoint(svg, event.clientX, event.clientY, viewRef.current)
       const next = new Map(positionsRef.current).set(drag.id, point)
       positionsRef.current = next
       setPositions(next)
@@ -528,16 +630,19 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
   }
 
   function onPointerUp(event: GraphPointerEvent): void {
+    panRef.current = null
     endDrag(event)
   }
 
   function onPointerCancel(event: GraphPointerEvent): void {
     // A cancelled gesture (touch takeover, system gesture, blur) must never
     // select — only release capture and drop the press.
+    panRef.current = null
     cancelDrag(event)
   }
 
   function onPointerLeave(): void {
+    panRef.current = null
     const drag = dragRef.current
     if (drag !== null) {
       // Left the canvas before capture armed: no pointerup will arrive here,
@@ -549,6 +654,14 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
       return
     }
     setHover(null)
+  }
+
+  /** Double-click on empty canvas resets the zoom/pan view. */
+  function onDoubleClick(event: { target: GraphDomElement }): void {
+    if (closestNode(event.target) !== null) return
+    const next = { scale: 1, tx: 0, ty: 0 }
+    viewRef.current = next
+    setView(next)
   }
 
   function onClick(event: { target: GraphDomElement }): void {
@@ -584,24 +697,39 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
           placeholder: '搜索标题 / slug / 标签…', 'aria-label': '搜索关系图节点',
           onChange: (event: GraphInputEvent) => setQuery(event.currentTarget.value),
         }),
-        h('div', { className: 'tmm-graph-legend', 'aria-label': '关系图图例' },
+          h('div', { className: 'tmm-graph-legend', 'aria-label': '关系图图例' },
           h('span', { className: 'tmm-graph-legend-item' }, h('i', { className: 'tmm-graph-legend-line' }), 'depends 边'),
           h('span', { className: 'tmm-graph-legend-item' }, h('i', { className: 'tmm-graph-legend-line is-link' }), 'link 边'),
           h('span', { className: 'tmm-graph-legend-item' }, h('i', { className: 'tmm-graph-legend-dot', style: { background: STATUS_COLORS.stable } }), 'stable'),
           h('span', { className: 'tmm-graph-legend-item' }, h('i', { className: 'tmm-graph-legend-dot', style: { background: STATUS_COLORS.draft } }), 'draft'),
           h('span', { className: 'tmm-graph-legend-item' }, h('i', { className: 'tmm-graph-legend-dot', style: { background: STATUS_COLORS.deprecated } }), 'deprecated'),
         ),
-      ),
+          h('span', { className: 'tmm-graph-zoom-hint' }, `滚轮缩放 · 拖空白平移 · 双击空白复位 · ${Math.round(view.scale * 100)}%`),
+          h('button', {
+            className: 'tmm-graph-reset',
+            onClick: () => {
+              const next = { scale: 1, tx: 0, ty: 0 }
+              viewRef.current = next
+              setView(next)
+            },
+          }, '重置视图'),
+        ),
       readyGraph.nodes.length === 0
         ? h('div', { className: 'tmm-graph-empty' }, 'Bundle 里还没有 Topic，无从画起。')
         : h('div', { className: 'tmm-graph-layout' },
           h('div', { className: 'tmm-graph-main' },
             h('div', {
               className: 'tmm-graph-canvas',
+              ref: canvasRef,
               onPointerDown, onPointerMove, onPointerUp, onPointerCancel,
-              onPointerLeave, onClick, onKeyDown,
+              onPointerLeave, onClick, onKeyDown, onDoubleClick,
             },
             h('div', {
+              style: {
+                transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`,
+                transformOrigin: '0 0',
+                willChange: 'transform',
+              },
               dangerouslySetInnerHTML: {
                 __html: renderGraphSvgMarkup(readyGraph, readyLayout, query, selectedId, hover?.id ?? null, positions),
               },

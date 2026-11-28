@@ -61,10 +61,20 @@ export interface PanelClientContext {
   ): unknown
 }
 
-/** The DOM slice the scoped-stylesheet injection uses, read off `globalThis` (tsconfig has no DOM lib). */
+/** The DOM slice the scoped-stylesheet injection and host-theme sampling use, read off `globalThis` (tsconfig has no DOM lib). */
 export interface PanelDocument {
   head: { append(node: unknown): void }
   createElement(tag: string): { dataset: Record<string, string>; textContent: string; append(...nodes: unknown[]): void; remove(): void }
+  body: unknown
+  documentElement: unknown
+  defaultView?: {
+    getComputedStyle(element: unknown): { backgroundColor: string; color: string }
+    MutationObserver?: new (callback: () => void) => {
+      observe(target: unknown, options: { attributes: boolean; attributeFilter: string[] }): void
+      disconnect(): void
+    }
+  }
+  querySelector?(selector: string): { style: { setProperty(key: string, value: string): void; removeProperty(key: string): void } } | null
 }
 
 /** One tab's data-loading shell state; concrete content belongs to each tab module. */

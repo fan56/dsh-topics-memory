@@ -189,6 +189,50 @@ void (function topicsMemoryPanel() {
 `
 
       /**
+       * Sample the host page theme and map it onto the panel's --tmm-* tokens.
+       * The stylesheet's dark values stay as the fallback for dark hosts and
+       * for any host whose colors cannot be parsed.
+       */
+      function panelLuminance(color: string): number {
+        const m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(color)
+        if (m === null) return -1
+        const r = Number(m[1]) / 255
+        const g = Number(m[2]) / 255
+        const b = Number(m[3]) / 255
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+      }
+
+      function applyHostTheme(): void {
+        const doc = (globalThis as { document?: PanelDocument }).document
+        if (doc === undefined) return
+        const panel = doc.querySelector?.('.tmm-panel')
+        const view = doc.defaultView
+        if (panel === undefined || panel === null || view === undefined || view === null) return
+        const style = panel.style
+        const bodyStyle = view.getComputedStyle(doc.body)
+        if (panelLuminance(bodyStyle.backgroundColor) < 0.5) {
+          // Dark host (or unparsable): the stylesheet defaults already fit.
+          for (const key of ['--tmm-bg', '--tmm-bg-elev', '--tmm-bg-hover', '--tmm-border', '--tmm-text', '--tmm-text-dim', '--tmm-text-faint', '--tmm-accent', '--tmm-accent-soft']) style.removeProperty(key)
+          return
+        }
+        let accent = '#4f8cff'
+        const link = doc.querySelector?.('a')
+        if (link !== null) {
+          const color = view.getComputedStyle(link).color
+          if (panelLuminance(color) >= 0) accent = color
+        }
+        style.setProperty('--tmm-bg', bodyStyle.backgroundColor)
+        style.setProperty('--tmm-bg-elev', '#ffffff')
+        style.setProperty('--tmm-bg-hover', 'rgba(15,23,42,.06)')
+        style.setProperty('--tmm-border', 'rgba(15,23,42,.14)')
+        style.setProperty('--tmm-text', bodyStyle.color)
+        style.setProperty('--tmm-text-dim', 'rgba(15,23,42,.66)')
+        style.setProperty('--tmm-text-faint', 'rgba(15,23,42,.45)')
+        style.setProperty('--tmm-accent', accent)
+        style.setProperty('--tmm-accent-soft', 'rgba(79,140,255,.10)')
+      }
+
+      /**
        * The mounted panel's tab-switch setters, installed by TopicsMemoryPanel
        * and uninstalled with it. activateTab stays a factory-scope function so
        * every tab module can deep-link into a sibling tab without prop drilling.
@@ -281,6 +325,21 @@ void (function topicsMemoryPanel() {
           doc.head.append(style)
           return () => { style.remove() }
         }, 'topics-memory: panel style')
+        // Follow the host theme: resample surface colors when the host flips
+        // its theme class, so the panel is never a dark island on a light page.
+        ctx.effect(() => {
+          const doc = (globalThis as { document?: PanelDocument }).document
+          if (doc === undefined) return
+          const view = doc.defaultView
+          if (view === undefined || view === null) return
+          applyHostTheme()
+          const observerCtor = view.MutationObserver
+          if (typeof observerCtor !== 'function') return
+          const observer = new observerCtor(applyHostTheme)
+          observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['class'] })
+          observer.observe(doc.body, { attributes: true, attributeFilter: ['class'] })
+          return () => { observer.disconnect() }
+        }, 'topics-memory: host theme sync')
         // `slots.inject` rather than a bare `register`: the slot owners
         // (ui-layout `main`, ui-sidebar `sidebar.panellist`) declare their
         // slots when they mount, which can follow this activation.
