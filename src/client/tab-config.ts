@@ -72,6 +72,7 @@ interface ConfigKeyRow {
   defaultValue: ConfigPrimitive
   value: ConfigPrimitive
   choices: readonly string[] | null
+  warning?: string | null
 }
 
 interface ConfigData {
@@ -123,6 +124,7 @@ export function parseConfigData(input: unknown): ConfigData | null {
       defaultValue,
       value,
       choices: rawChoices == null ? null : [...rawChoices] as string[],
+      warning: typeof candidate.warning === 'string' ? candidate.warning : null,
     })
   }
   if (keys.length === 0 || configCandidateCount(input.keyCount) !== keys.length) return null
@@ -147,6 +149,39 @@ function draftsFromData(data: ConfigData): Record<string, ConfigDraftValue> {
     drafts[spec.key] = spec.kind === 'number' ? String(row.value) : row.value as ConfigDraftValue
   }
   return drafts
+}
+
+function draftMatchesServerValue(spec: EditableConfigSpec, draft: ConfigDraftValue, row: ConfigKeyRow): boolean {
+  if (row.type !== spec.kind) return false
+  if (spec.kind === 'number') {
+    if (typeof draft !== 'string' || draft.trim() === '') return false
+    const value = Number(draft)
+    return Number.isFinite(value) && value === row.value
+  }
+  return draft === row.value
+}
+
+/** Keep rejected drafts, but clear keys the host now reports as already applied. */
+export function reconcileConfigDrafts(
+  data: ConfigData,
+  drafts: Readonly<Record<string, ConfigDraftValue>>,
+  dirtyKeys: ReadonlySet<string>,
+): { drafts: Record<string, ConfigDraftValue>; dirtyKeys: ReadonlySet<string>; confirmed: ConfigKeyRow[] } {
+  const nextDrafts = draftsFromData(data)
+  const nextDirty = new Set<string>()
+  const confirmed: ConfigKeyRow[] = []
+  for (const key of dirtyKeys) {
+    const spec = EDITABLE_CONFIG_SPECS.find(candidate => candidate.key === key)
+    const row = data.keys.find(candidate => candidate.key === key)
+    const draft = drafts[key]
+    if (spec !== undefined && row !== undefined && draft !== undefined && draftMatchesServerValue(spec, draft, row)) {
+      confirmed.push(row)
+      continue
+    }
+    nextDirty.add(key)
+    if (draft !== undefined) nextDrafts[key] = draft
+  }
+  return { drafts: nextDrafts, dirtyKeys: nextDirty, confirmed }
 }
 
 function validateDraft(
@@ -248,7 +283,7 @@ export async function writeConfigChanges(
   const configForms = ctx.configForms
   if (configForms !== undefined && typeof configForms.get === 'function') {
     const form = configForms.get(SETTINGS_NAMESPACE)
-    if (typeof form.mutate === 'function') {
+    if (form != null && typeof form.mutate === 'function') {
       if (!await form.mutate(ops)) {
         throw new Error(`宿主拒绝写入：${changes.map(change => configDisplayKey(change.key)).join('、')}`)
       }
@@ -329,6 +364,7 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
   const saving = React.useRef(false)
   const draftsRef = React.useRef(drafts)
   const dirtyRef = React.useRef(dirtyKeys)
+  const dataRef = React.useRef<ConfigData | undefined>(undefined)
   draftsRef.current = drafts
   dirtyRef.current = dirtyKeys
 
@@ -339,12 +375,12 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
       const data = parseConfigData(await ctx.fetchPanelData(props.connection, tab.endpoint))
       if (data === null) throw new Error('config 路由数据格式不完整')
       if (mounted.current && seq === requestSeq.current) {
-        const nextDrafts = draftsFromData(data)
-        for (const key of dirtyRef.current) {
-          if (draftsRef.current[key] !== undefined) nextDrafts[key] = draftsRef.current[key]
-        }
-        draftsRef.current = nextDrafts
-        setDrafts(nextDrafts)
+        const reconciled = reconcileConfigDrafts(data, draftsRef.current, dirtyRef.current)
+        dataRef.current = data
+        draftsRef.current = reconciled.drafts
+        dirtyRef.current = reconciled.dirtyKeys
+        setDrafts(reconciled.drafts)
+        setDirtyKeys(reconciled.dirtyKeys)
         setState({ status: 'ready', data })
         return true
       }
@@ -379,8 +415,8 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
   }, [])
 
   function changeDraft(key: EditableConfigKey, value: ConfigDraftValue): void {
-    const nextDrafts = { ...drafts, [key]: value }
-    const nextDirty = new Set(dirtyKeys)
+    const nextDrafts = { ...draftsRef.current, [key]: value }
+    const nextDirty = new Set(dirtyRef.current)
     nextDirty.add(key)
     draftsRef.current = nextDrafts
     dirtyRef.current = nextDirty
@@ -395,7 +431,7 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
     const data = state.data as ConfigData
     let changes: ConfigChange[]
     try {
-      changes = buildConfigChanges(data, drafts, dirtyKeys)
+      changes = buildConfigChanges(data, draftsRef.current, dirtyRef.current)
     } catch (error) {
       setSaveStatus('error')
       setSaveMessage(configErrorMessage(error))
@@ -416,6 +452,7 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
       if (!mounted.current) return
       const nextData = applyChangesToData(data, changes)
       const nextDirty = new Set<string>()
+      dataRef.current = nextData
       dirtyRef.current = nextDirty
       setState({ status: 'ready', data: nextData })
       setDirtyKeys(nextDirty)
@@ -428,7 +465,15 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
         setSaveStatus('error')
         setSaveMessage(`${failure}；正在刷新核对…`)
         const refreshed = await refresh()
-        if (mounted.current) setSaveMessage(`${failure}；${refreshed ? '已刷新核对' : '刷新核对失败'}`)
+        if (mounted.current) {
+          const hostValues = refreshed
+            ? changes.map(change => {
+              const row = dataRef.current?.keys.find(candidate => candidate.key === change.key)
+              return `${configDisplayKey(change.key)}=${row === undefined ? '未知' : configFormatValue(row.value)}`
+            }).join('、')
+            : ''
+          setSaveMessage(`${failure}；${refreshed ? `已刷新核对（宿主当前值：${hostValues}）` : '刷新核对失败'}`)
+        }
       }
     } finally {
       saving.current = false
@@ -448,9 +493,13 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
     }, ctx.strokeIcon(14, [['path', { d: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7' }]]), '刷新'),
   )
 
+  const messageClass = saveStatus === 'error'
+    ? 'tmm-config-message is-error'
+    : saveStatus === 'saved' ? 'tmm-config-message is-saved' : 'tmm-config-message'
+
   if (state.status !== 'ready') {
     const note = state.status === 'loading'
-      ? '正在从 host 读取真实配置…'
+      ? '加载中…'
       : state.error ?? '未知错误'
     return h('div', { className: 'tmm-config' },
       toolbar,
@@ -458,7 +507,7 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
         h('h2', { className: 'tmm-placeholder-title' }, tab.title),
         h('p', { className: 'tmm-placeholder-note' }, note),
         saveMessage === '' ? null : h('span', {
-          className: 'tmm-config-message is-error', role: 'alert',
+          className: messageClass, role: saveStatus === 'error' ? 'alert' : 'status',
         }, saveMessage),
       ),
     )
@@ -469,14 +518,13 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
     .map(spec => ({ spec, row: data.keys.find(row => row.key === spec.key) }))
     .filter((entry): entry is { spec: EditableConfigSpec; row: ConfigKeyRow } => entry.row !== undefined)
   const readOnlyRows = data.keys.filter(row => !EDITABLE_CONFIG_KEY_SET.has(row.key))
-  const messageClass = saveStatus === 'error'
-    ? 'tmm-config-message is-error'
-    : saveStatus === 'saved' ? 'tmm-config-message is-saved' : 'tmm-config-message'
+  const warningCount = data.keys.filter(row => row.warning != null).length
 
   return h('div', { className: 'tmm-config' },
     toolbar,
     h('div', { className: 'tmm-config-note' },
       `共 ${data.keyCount} 键；${EDITABLE_CONFIG_KEYS.length} 个安全键可编辑，其余只读。`,
+      warningCount === 0 ? '' : ` ${warningCount} 个异常配置键已回退默认值。`,
       ' repo / autoInject 等运行设置保持只读。',
     ),
     h('section', { className: 'tmm-config-card', 'aria-labelledby': 'tmm-config-editable-title' },
@@ -530,7 +578,12 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
           return h('div', { className: 'tmm-config-field', key: spec.key },
             label,
             control,
-            h('span', { className: 'tmm-config-hint' }, spec.hint),
+            h('span', { className: 'tmm-config-hint' },
+              row.warning == null
+                ? dirtyKeys.has(spec.key) || saveStatus === 'error'
+                  ? `宿主当前 ${configFormatValue(row.value)}；${spec.hint}`
+                  : spec.hint
+                : `${row.warning}；${spec.hint}`),
           )
         }),
       ),
@@ -566,7 +619,8 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
               row.choices === null ? null : h('span', { className: 'tmm-config-choices' }, row.choices.map(choice => choice === '' ? "''" : choice).join(' | ')),
             ),
             h('td', null, h('code', null, configFormatValue(row.defaultValue))),
-            h('td', null, h('code', null, configFormatValue(row.value))),
+            h('td', null, h('code', null, configFormatValue(row.value)),
+              row.warning == null ? null : h('span', { className: 'tmm-config-choices' }, row.warning)),
           ))),
         ),
       ),

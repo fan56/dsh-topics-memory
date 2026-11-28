@@ -127,8 +127,6 @@ export interface TabContext {
   strokeIcon(size: number, paths: readonly [tag: string, attrs: Record<string, unknown>][]): unknown
   /** Tab icon size guard: hosts may hand no props at all. */
   iconSize(props: { size?: number } | undefined): number
-  /** Host-side real-data route prefix, shown in each tab's seam line. */
-  panelApiPrefix: string
   /**
    * Minimal cross-tab navigation (T13): switch the panel to `id` and forward
    * `params` to that tab's initial mount. No-op while no panel is mounted or

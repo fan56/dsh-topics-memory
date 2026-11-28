@@ -22,6 +22,7 @@ import type { BundleStore } from './store.ts'
 import type { TopicsService } from './service.ts'
 import {
   aggregateOpenPanel,
+  aggregateStats,
   aggregateUsage,
   aggregateZeroOpen,
   USAGE_WINDOW_DAYS,
@@ -82,6 +83,54 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+interface ClientRequestEnvelope {
+  type: 'client-request'
+  rpcId: string
+  method: string
+  payload: unknown
+}
+
+interface ClientRequestSchema {
+  safeParse(value: unknown):
+    | { success: true; data: ClientRequestEnvelope }
+    | { success: false }
+}
+
+let clientRequestSchemaPromise: Promise<ClientRequestSchema> | undefined
+
+function loadClientRequestSchema(): Promise<ClientRequestSchema> {
+  clientRequestSchemaPromise ??= import('@deepseek-ai/dsh-client-connection')
+    .then(module => module.clientRequestSchema as ClientRequestSchema)
+    .catch((error: unknown) => {
+      clientRequestSchemaPromise = undefined
+      throw error
+    })
+  return clientRequestSchemaPromise
+}
+
+/** Structural equivalent used when the optional host schema package is not resolvable. */
+export function parseClientRequestFallback(raw: unknown, expectedMethod: string):
+  | { success: true; data: ClientRequestEnvelope }
+  | { success: false } {
+  if (!isRecord(raw) || raw.type !== 'client-request' || typeof raw.rpcId !== 'string' || raw.rpcId.trim() === '') {
+    return { success: false }
+  }
+  if (typeof raw.method !== 'string' || raw.method !== expectedMethod) return { success: false }
+  return {
+    success: true,
+    data: { type: 'client-request', rpcId: raw.rpcId, method: raw.method, payload: raw.payload },
+  }
+}
+
+async function parseClientRequest(raw: unknown, expectedMethod: string): Promise<ReturnType<typeof parseClientRequestFallback>> {
+  try {
+    const schema = await loadClientRequestSchema()
+    return schema.safeParse(raw)
+  } catch {
+    return parseClientRequestFallback(raw, expectedMethod)
+  }
+}
+
 /** List/read endpoints take no arguments; `{}` is the client wrapper default. */
 function requireEmptyPayload(payload: unknown): void {
   if (payload === null || payload === undefined) return
@@ -135,15 +184,15 @@ export function registerPanelRpc(ctx: Context, data: PanelRpcData): void {
       const topic = await data.store.readTopic(slug)
       if (topic === undefined) throw new PanelRpcError('not_found', `topic 不存在：${slug}`)
       const history = await data.service.history(slug)
-      return { topic, backlinks: backlinks[slug] ?? [], history }
+      return { topic, backlinks: Object.hasOwn(backlinks, slug) ? backlinks[slug] ?? [] : [], history }
     },
     stats: async (payload) => {
       requireEmptyPayload(payload)
-      const [summary, injections, opens] = await Promise.all([
-        data.service.stats(),
+      const [injections, opens] = await Promise.all([
         data.store.readInjectionRecords(),
         data.store.readOpenRecords(),
       ])
+      const summary = aggregateStats(injections)
       const now = Date.now()
       const usage = [...aggregateUsage(injections, opens, USAGE_WINDOW_DAYS, now).entries()]
         .map(([slug, signal]) => ({ slug, ...signal }))
@@ -190,15 +239,19 @@ export function registerPanelRpc(ctx: Context, data: PanelRpcData): void {
       const current = data.getConfig()
       const keys = CONFIG_KEYS.map((key: ConfigKey) => {
         const defaultValue = CONFIG_DEFAULTS[key]
-        const value = current[key] ?? defaultValue
+        const rawValue: unknown = current[key]
+        const type = typeof defaultValue
+        const valid = typeof rawValue === type && (type !== 'number' || Number.isFinite(rawValue))
+        const value = valid ? rawValue as string | number | boolean : defaultValue
         const choices = CONFIG_CHOICES[key] ?? (typeof defaultValue === 'boolean' ? ['on', 'off'] : null)
         return {
           key,
           displayKey: displayKey(key),
-          type: typeof defaultValue,
+          type,
           defaultValue,
           value,
           choices,
+          warning: valid ? null : `配置值类型无效或非有限，已回退默认值 ${displayKey(key)}=${String(defaultValue)}`,
         }
       })
       return {
@@ -228,8 +281,7 @@ export function registerPanelRpc(ctx: Context, data: PanelRpcData): void {
         }
         let rpcId = isRecord(raw) && typeof raw.rpcId === 'string' ? raw.rpcId : undefined
         try {
-          const { clientRequestSchema } = await import('@deepseek-ai/dsh-client-connection')
-          const envelope = clientRequestSchema.safeParse(raw)
+          const envelope = await parseClientRequest(raw, method)
           if (!envelope.success || envelope.data.method !== method) {
             return Response.json({ error: 'invalid_rpc_envelope' }, { status: 400 })
           }

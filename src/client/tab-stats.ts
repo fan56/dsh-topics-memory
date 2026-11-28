@@ -98,9 +98,10 @@ function statCard(ctx: TabContext, label: string, code: string, value: string, u
   )
 }
 
-function barRow(ctx: TabContext, name: string, value: number, max: number, suffix: string, warn = false): unknown {
+function barRow(ctx: TabContext, name: string, value: number, max: number, suffix: string, warn = false, key?: string): unknown {
   const width = max > 0 ? `${Math.max(1, Math.round((value / max) * 100))}%` : '0%'
   return ctx.h('div', {
+    key,
     style: { display: 'grid', gridTemplateColumns: '190px 1fr 56px', gap: 10, alignItems: 'center', padding: '4px 0', fontSize: 12 },
   },
     ctx.h('span', { title: name, style: { fontFamily: MONO, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, name),
@@ -144,17 +145,17 @@ function renderStats(ctx: TabContext, data: unknown): unknown {
       statCard(ctx, '检索命中率', 'hitRate', pct(num(s.hitRate))),
       statCard(ctx, '注入后打开率', 'openRate', pct(num(op.openRate))),
       statCard(ctx, '零命中轮', 'zeroHitRounds', String(countOf(s, 'zeroHitRounds')), `/ ${rounds} 轮`),
-      statCard(ctx, '预算平均占用', 'avgBudgetUtilization', String(num(s.avgBudgetUtilization)), 'usedTokens / 轮'),
+      statCard(ctx, '预算平均占用', 'avgBudgetUtilization', String(num(s.avgBudgetUtilization)), 'token / 轮'),
     ),
 
     ctx.h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(320px,1fr))', gap: 16 } },
       card(ctx, [['path', { d: 'M12 20V10M18 20V4M6 20v-4' }]], 'Top-10 注入分布', 'topTopics',
         topTopics.length === 0
           ? hint(ctx, '无注入记录。')
-          : ctx.h('div', { style: { marginTop: 2 } }, ...topTopics.map(row => {
+          : ctx.h('div', { style: { marginTop: 2 } }, ...topTopics.map((row, index) => {
             const slug = str(row.slug)
             const count = countOf(row, 'count')
-            return barRow(ctx, slug, count, maxCount, `${count} 次`)
+            return barRow(ctx, slug, count, maxCount, `${count} 次`, false, `top:${slug}:${index}`)
           })),
       ),
       card(ctx, [['path', { d: 'M3 20h18M6 20v-6M10 20V9M14 20v-9M18 20V4' }]], 'near-miss 分数直方图', 'nearMissHistogram · 0.05 分桶',
@@ -162,11 +163,11 @@ function renderStats(ctx: TabContext, data: unknown): unknown {
           ? hint(ctx, '无 near-miss 记录。')
           : ctx.h('div', null,
             ctx.h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 3, height: 120, padding: '0 4px' } },
-              ...histogram.map(row => {
+              ...histogram.map((row, index) => {
                 const bucket = str(row.bucket)
                 const count = countOf(row, 'count')
                 const below = Number(bucket.split('–')[0]) < 0.3
-                return ctx.h('div', { style: { flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', alignItems: 'center', gap: 4, height: '100%' } },
+                return ctx.h('div', { key: `bucket:${bucket}:${index}`, style: { flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', alignItems: 'center', gap: 4, height: '100%' } },
                   ctx.h('span', { style: { fontSize: 9, color: C.dim, fontFamily: MONO } }, String(count)),
                   ctx.h('div', {
                     title: `${bucket}：${count}`,
@@ -182,7 +183,8 @@ function renderStats(ctx: TabContext, data: unknown): unknown {
               }),
             ),
             ctx.h('div', { style: { display: 'flex', gap: 3, padding: '4px 4px 0', marginTop: 4, borderTop: `1px solid ${C.border}` } },
-              ...histogram.map(row => ctx.h('span', {
+              ...histogram.map((row, index) => ctx.h('span', {
+                key: `bucket-label:${str(row.bucket)}:${index}`,
                 style: { flex: 1, textAlign: 'center', fontSize: 9, color: C.faint, fontFamily: MONO },
               }, str(row.bucket).split('–')[0]?.replace(/^0/, '') ?? '')),
             ),
@@ -196,6 +198,7 @@ function renderStats(ctx: TabContext, data: unknown): unknown {
         ctx.h('div', null,
           ctx.h('div', { style: { display: 'flex', height: 26, borderRadius: 6, overflow: 'hidden', marginTop: 2, border: `1px solid ${C.border}` } },
             ...bands.map((row, i) => ctx.h('div', {
+              key: `band:${str(row.label)}:${i}`,
               title: `${str(row.label)} · pointers=${countOf(row, 'pointers')} · openRate=${pct(num(row.openRate))}`,
               style: {
                 width: pointerTotal > 0 ? `${(countOf(row, 'pointers') / pointerTotal) * 100}%` : '0%',
@@ -212,7 +215,8 @@ function renderStats(ctx: TabContext, data: unknown): unknown {
             }, str(row.label))),
           ),
           ctx.h('div', { style: { marginTop: 12 } },
-            ...bands.map(row => ctx.h('div', {
+            ...bands.map((row, index) => ctx.h('div', {
+              key: `band-detail:${str(row.label)}:${index}`,
               style: { display: 'grid', gridTemplateColumns: '88px 1fr 1fr 1fr', gap: 8, padding: '4px 0', fontSize: 11, fontFamily: MONO, color: C.dim },
             },
               ctx.h('span', { style: { color: C.text } }, str(row.label)),
@@ -233,7 +237,8 @@ function renderStats(ctx: TabContext, data: unknown): unknown {
         ctx.h('div', null,
           zeroOpen.length === 0
             ? hint(ctx, '无零打开条目。')
-            : ctx.h('div', null, ...zeroOpen.map(row => ctx.h('div', {
+            : ctx.h('div', null, ...zeroOpen.map((row, index) => ctx.h('div', {
+              key: `zero-open:${str(row.slug)}:${index}`,
               style: { display: 'flex', alignItems: 'center', gap: 10, padding: '7px 0', borderBottom: `1px solid ${C.border}`, fontSize: 12 },
             },
               ctx.h('span', { title: str(row.slug), style: { fontFamily: MONO, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, str(row.slug)),
@@ -283,7 +288,7 @@ function createStatsTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
     ? '加载中…'
     : state.status === 'ready' ? '数据已加载' : '刷新失败'
   const note = state.status === 'loading'
-    ? '正在从 host 读取真实数据…'
+    ? '加载中…'
     : state.error ?? '未知错误'
   return h('div', null,
     h('div', { className: 'tmm-tab-toolbar' },
@@ -311,7 +316,7 @@ export function createStatsTab(ctx: TabContext): TabRegistration {
     label: '统计',
     icon: props => ctx.strokeIcon(ctx.iconSize(props), [['path', { d: 'M4 20V10M10 20V4M16 20v-8M22 20H2' }]]),
     title: '检索与打开统计',
-    note: 'aggregateStats / openPanel / usage / zeroOpen 数据已接入；命中率、Top-N、near-miss 分桶、预算、打开率与零打开列表实时渲染。',
+    note: '展示检索命中率、注入分布、near-miss 分桶、预算占用、打开率与零打开条目。',
     endpoint: 'stats',
     render: props => createStatsTabBody(ctx, props),
   }

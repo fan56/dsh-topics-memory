@@ -71,8 +71,6 @@ void (function topicsMemoryPanel() {
   /** Nav order: after the first-party pages (ui-schedule 10) and the registry precedents (50/60). */
   const PANEL_ORDER = 70
 
-  /** Host-side real-data routes (src/panel-rpc.ts) the five tabs consume. */
-  const PANEL_API_PREFIX = '/api/topics-memory'
   const PANEL_RPC_NAMESPACE = 'topics-memory'
 
   const loader = (globalThis as { __ModuleLoader__?: ModuleLoader }).__ModuleLoader__
@@ -97,7 +95,9 @@ void (function topicsMemoryPanel() {
         static getDerivedStateFromError(): { failed: boolean } {
           return { failed: true }
         }
-        componentDidCatch(error: unknown): void { console.error('[topics-memory] tab render failed', error) }
+        componentDidCatch(error: unknown, info: { componentStack?: string }): void {
+          console.error('[topics-memory] tab render failed', error, info)
+        }
         render(): unknown {
           return this.state.failed
             ? h('div', { className: 'tmm-placeholder' },
@@ -207,7 +207,6 @@ void (function topicsMemoryPanel() {
         fetchPanelData,
         strokeIcon,
         iconSize: sizeOf,
-        panelApiPrefix: PANEL_API_PREFIX,
         activateTab,
       }
 

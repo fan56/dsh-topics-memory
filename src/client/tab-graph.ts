@@ -181,7 +181,11 @@ function escapeHtml(value: string): string {
 }
 
 function nodeRadius(node: GraphNode): number {
-  return 6 + Math.min(10, node.degree * 2)
+  return 6 + Math.min(10, Math.max(0, node.degree) * 2)
+}
+
+function statusColor(status: string): string {
+  return Object.hasOwn(STATUS_COLORS, status) ? STATUS_COLORS[status]! : '#4f8cff'
 }
 
 function nodeMatches(node: GraphNode, query: string): boolean {
@@ -248,7 +252,7 @@ export function renderGraphSvgMarkup(
     if (dim) classes.push('is-dim')
     if (selected) classes.push('is-selected')
     if (hot) classes.push('is-hot')
-    const fill = STATUS_COLORS[node.status] ?? '#4f8cff'
+    const fill = statusColor(node.status)
     lines.push(
       `<g class="${classes.join(' ')}" data-node-id="${escapeHtml(node.id)}" transform="translate(${point.x.toFixed(2)},${point.y.toFixed(2)})" role="button" tabindex="0" aria-label="${escapeHtml(`${node.title}，${node.status}`)}">`,
       `<circle r="${radius}" fill="${fill}"/>`,
@@ -283,6 +287,7 @@ interface GraphPointerEvent {
   target: GraphDomElement
   currentTarget: GraphDomElement
   pointerId: number
+  button?: number
   clientX: number
   clientY: number
   preventDefault(): void
@@ -307,6 +312,15 @@ interface DragState {
   startX: number
   startY: number
   moved: boolean
+}
+
+/** Pointer movement below this distance is a click, not a drag. */
+export function hasCrossedGraphDragThreshold(
+  drag: Pick<DragState, 'startX' | 'startY'>,
+  clientX: number,
+  clientY: number,
+): boolean {
+  return Math.hypot(clientX - drag.startX, clientY - drag.startY) >= 3
 }
 
 interface HoverState {
@@ -435,31 +449,34 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
   function endDrag(event: GraphPointerEvent): void {
     const drag = dragRef.current
     if (drag === null || drag.pointerId !== event.pointerId) return
-    if (drag.moved) suppressClickRef.current = drag.id
+    suppressClickRef.current = drag.id
+    if (!drag.moved) setSelectedId(drag.id)
     try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch { /* capture may already be released */ }
     dragRef.current = null
   }
 
   function onPointerDown(event: GraphPointerEvent): void {
+    if (event.button !== 0) return
     const element = closestNode(event.target)
     const id = element?.getAttribute('data-node-id')
     const svg = event.currentTarget.querySelector('svg')
     if (id == null || svg === null || layout === undefined) return
-    event.preventDefault()
-    event.stopPropagation()
     dragRef.current = { id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false }
     suppressClickRef.current = null
-    setHover(null)
-    try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch { /* delegated dragging still works without capture */ }
   }
 
   function onPointerMove(event: GraphPointerEvent): void {
     const drag = dragRef.current
     if (drag !== null && drag.pointerId === event.pointerId) {
+      if (!drag.moved && !hasCrossedGraphDragThreshold(drag, event.clientX, event.clientY)) return
       const svg = event.currentTarget.querySelector('svg')
       if (svg === null) return
       event.preventDefault()
-      if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 3) drag.moved = true
+      if (!drag.moved) {
+        drag.moved = true
+        setHover(null)
+        try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch { /* delegated dragging still works without capture */ }
+      }
       const point = clientToGraphPoint(svg, event.clientX, event.clientY)
       const next = new Map(positionsRef.current).set(drag.id, point)
       positionsRef.current = next
@@ -574,7 +591,7 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
                   ...selected.tags.map((tag, index) => h('span', { key: `${tag}-${index}`, className: 'tmm-graph-summary-tag' }, `#${tag}`)),
                 ),
                 h('div', { className: 'tmm-graph-summary-status' },
-                  h('i', { className: 'tmm-graph-legend-dot', style: { background: STATUS_COLORS[selected.status] ?? '#4f8cff' } }),
+                  h('i', { className: 'tmm-graph-legend-dot', style: { background: statusColor(selected.status) } }),
                   `状态：${selected.status}`,
                 ),
                 h('div', { className: 'tmm-graph-summary-text' }, conclusionExcerpt(readyGraph.conclusions.get(selected.id) ?? '') || '该 Topic 暂无结论。'),
@@ -594,7 +611,7 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
 
   let content: unknown = null
   if (state.status === 'loading') {
-    content = h('div', { className: 'tmm-placeholder' }, h('p', { className: 'tmm-placeholder-note' }, '正在从 host 读取真实关系图…'))
+    content = h('div', { className: 'tmm-placeholder' }, h('p', { className: 'tmm-placeholder-note' }, '加载中…'))
   } else if (state.status === 'error') {
     content = h('div', { className: 'tmm-placeholder' }, h('p', { className: 'tmm-placeholder-note' }, state.error ?? '未知错误'))
   } else if (graph !== undefined && layout !== undefined) {
@@ -630,7 +647,7 @@ export function createGraphTab(ctx: TabContext): TabRegistration {
       ['path', { d: 'M7 7.5l3.5 8M17 7.5l-3.5 8M7.5 6h9' }],
     ]),
     title: '依赖图',
-    note: 'VizGraph 面板内静态 SVG：depends/link 两色边、搜索、节点拖停与主题摘要联动。',
+    note: '展示主题依赖与链接关系，支持搜索、拖动节点和查看主题摘要。',
     endpoint: 'graph',
     render: props => createGraphTabBody(ctx, props),
   }

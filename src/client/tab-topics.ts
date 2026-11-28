@@ -267,18 +267,18 @@ function secTitle(ctx: TabContext, text: string): unknown {
  * The expanded detail of one topic: 结论 / 影响 / 依赖 / 被引用 / 变更历史.
  * `detail` is the per-slug fetch state — loading and error render inline notes.
  */
-function renderTopicDetail(ctx: TabContext, detail: TopicDetailState): unknown {
+function renderTopicDetail(ctx: TabContext, detail: TopicDetailState, key?: string): unknown {
   const h = ctx.h
   if (detail.status === 'loading') {
-    return h('div', { className: 'tmm-topic-detail' }, h('div', { className: 'tmm-detail-note' }, '详情加载中…'))
+    return h('div', { className: 'tmm-topic-detail', key }, h('div', { className: 'tmm-detail-note' }, '详情加载中…'))
   }
   if (detail.status === 'error' || detail.value === undefined) {
-    return h('div', { className: 'tmm-topic-detail' },
+    return h('div', { className: 'tmm-topic-detail', key },
       h('div', { className: 'tmm-detail-note' }, `详情读取失败：${detail.error ?? '未知错误'}（收起再展开可重试）`))
   }
   const topic = detail.value.topic
   const conclusion = conclusionOf(topic.body)
-  return h('div', { className: 'tmm-topic-detail' },
+  return h('div', { className: 'tmm-topic-detail', key },
     h('div', { className: 'tmm-detail-grid' },
       h('div', null,
         secTitle(ctx, '结论'),
@@ -386,6 +386,7 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
 
   /** Lazy per-slug detail fetch; cached, retried after an error. */
   async function ensureDetail(slug: string): Promise<void> {
+    const seq = requestSeq.current
     const cached = detailsRef.current.get(slug)
     if (cached !== undefined && cached.status !== 'error') return
     const loading = new Map(detailsRef.current).set(slug, { status: 'loading' as const })
@@ -393,13 +394,13 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
     setDetails(loading)
     try {
       const data = await ctx.fetchPanelData(props.connection, tab.endpoint, { slug })
-      if (mounted.current) {
+      if (mounted.current && seq === requestSeq.current) {
         const next = new Map(detailsRef.current).set(slug, { status: 'ready' as const, value: topicDetailOf(data) })
         detailsRef.current = next
         setDetails(next)
       }
     } catch (error) {
-      if (mounted.current) {
+      if (mounted.current && seq === requestSeq.current) {
         const next = new Map(detailsRef.current).set(slug, {
           status: 'error' as const,
           error: error instanceof Error ? error.message : String(error),
@@ -470,7 +471,7 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
     ? '加载中…'
     : state.status === 'ready' ? '数据已加载' : '刷新失败'
   const note = state.status === 'loading'
-    ? '正在从 host 读取真实数据…'
+    ? '加载中…'
     : state.status === 'ready'
       ? null
       : state.error ?? '未知错误'
@@ -486,7 +487,7 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
       rows.push(renderTopicRow(ctx, meta, list.backlinks.get(meta.slug)?.length ?? 0, openSlugs.has(meta.slug), toggleRow))
       if (openSlugs.has(meta.slug)) {
         const detail = details.get(meta.slug) ?? { status: 'loading' as const }
-        rows.push(renderTopicDetail(ctx, detail))
+        rows.push(renderTopicDetail(ctx, detail, `detail:${meta.slug}`))
       }
     }
   }
@@ -508,7 +509,7 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
     state.status !== 'ready' || list === undefined
       ? h('div', { className: 'tmm-placeholder' },
           h('h2', { className: 'tmm-placeholder-title' }, tab.title),
-          h('p', { className: 'tmm-placeholder-note' }, note ?? '正在从 host 读取真实数据…'),
+          h('p', { className: 'tmm-placeholder-note' }, note ?? '加载中…'),
           h('p', { className: 'tmm-placeholder-note' }, tab.note),
         )
       : h('div', { className: 'tmm-topics-wrap' },
@@ -545,7 +546,7 @@ export function createTopicsTab(ctx: TabContext): TabRegistration {
     label: 'Topics',
     icon: props => ctx.strokeIcon(ctx.iconSize(props), [['path', { d: 'M4 6h16M4 12h16M4 18h10' }]]),
     title: 'Topics 列表',
-    note: 'workspace 分组列表、三色状态标签、展开详情（结论/影响/依赖/被引用/变更历史）已接入（T7）。',
+    note: '分组展示主题状态，支持展开查看结论、影响、依赖、引用与变更历史。',
     endpoint: 'topics',
     render: props => createTopicsTabBody(ctx, props),
   }

@@ -26,9 +26,9 @@
 //    where the shell's `declare function createXxxTab` lines pin the type-level
 //    contract;
 // 3. removes exactly the shell's `export {}` marker, proves the assembled
-//    result is free of module syntax, and runs `node --check` on the artifact,
-//    so duplicate declarations and other parse failures are loud at build time
-//    instead of silent in the browser;
+//    result is free of module syntax, and parses it with `vm.Script` as a
+//    Classic Script, so duplicate declarations and other parse failures are
+//    loud at build time instead of silent in the browser;
 // 4. deletes the spliced intermediates (`lib/client/tab-*.js`, the stray
 //    `lib/client/shared.js`) so `lib/` keeps exactly one client artifact —
 //    the emitted `.d.ts` files stay, they are the type surface.
@@ -37,9 +37,9 @@
 // declares, so the source map's line mappings for the body stay valid.
 
 import { readFile, rm, writeFile } from 'node:fs/promises'
-import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const artifact = path.join(repoRoot, 'lib', 'client.js')
@@ -63,18 +63,19 @@ async function readTabFragment(name) {
   if (moduleSyntax(stripped) !== undefined) {
     return { fail: `${name}.js still carries module syntax (${moduleSyntax(stripped)}) — a tab module may only declare functions` }
   }
-  if (/^\s*require\s*\(/m.test(stripped)) {
+  if (/\brequire\s*\(/.test(stripped)) {
     return { fail: `${name}.js calls require — a tab module receives everything through its TabContext` }
   }
   if (stripped.trim() === '') {
     return { fail: `${name}.js compiled empty` }
   }
   const exportedFunctions = [...source.matchAll(/^export (?:async )?function (\w+)/gm)].map(match => match[1])
-  if (exportedFunctions.length === 0) {
-    return { fail: `${name}.js exports no tab factory function` }
+  const factoryFunctions = exportedFunctions.filter(name => /^create\w+Tab$/.test(name))
+  if (factoryFunctions.length === 0) {
+    return { fail: `${name}.js exports no create*Tab factory function` }
   }
   const indented = stripped.trimEnd().split('\n').map(line => (line === '' ? '' : SEAM_INDENT + line)).join('\n')
-  const names = exportedFunctions.join(', ')
+  const names = factoryFunctions.join(', ')
   const returned = exportedFunctions.join(', ')
   return {
     fragment: [
@@ -107,7 +108,7 @@ if (!seamLine.test(source)) {
 }
 // Replace the whole seam line (its own indent included) — fragment lines
 // already carry the seam's indentation.
-const spliced = source.replace(seamLine, fragments.join('\n\n'))
+const spliced = source.replace(seamLine, () => fragments.join('\n\n'))
 
 // The shell is a module too (`"type": "module"`), so its emit ends in the
 // same `export {}` marker; strip it after the splice, on the last lines.
@@ -122,25 +123,24 @@ if (!stripped.includes('__ModuleLoader__')) {
   console.error('build-client: FAIL — lib/client.js never reaches window.__ModuleLoader__.load')
   process.exit(1)
 }
-await writeFile(artifact, stripped)
-
-const syntax = spawnSync(process.execPath, ['--check', artifact], { encoding: 'utf8' })
-if (syntax.error !== undefined || syntax.status !== 0) {
-  console.error('build-client: FAIL — node --check rejected lib/client.js')
-  if (syntax.error !== undefined) console.error(syntax.error.message)
-  if (syntax.stderr !== '') console.error(syntax.stderr.trimEnd())
+try {
+  new vm.Script(stripped, { filename: artifact })
+} catch (error) {
+  console.error('build-client: FAIL — vm.Script rejected lib/client.js as a Classic Script')
+  console.error(error instanceof Error ? error.message : String(error))
   process.exit(1)
 }
+await writeFile(artifact, stripped)
 
 // Spliced intermediates out; `.d.ts` type surface stays.
 for (const name of TAB_MODULES) await rm(path.join(clientDir, `${name}.js`), { force: true })
 await rm(path.join(clientDir, 'shared.js'), { force: true })
 
 console.log(
-  `build-client: OK — lib/client.js is a classic script (${TAB_MODULES.length} isolated tab modules; module marker stripped; node --check passed)`,
+  `build-client: OK — lib/client.js is a classic script (${TAB_MODULES.length} isolated tab modules; module marker stripped; vm.Script passed)`,
 )
 
 /** The first top-level `import`/`export` statement, or `undefined` when the script has none. */
 function moduleSyntax(text) {
-  return text.match(/^\s*(?:import|export)\s.*$/m)?.[0].trim()
+  return text.match(/^\s*(?:import(?:\s+(?!\()|['"])|export(?:\s|\{))/m)?.[0].trim()
 }

@@ -37,6 +37,8 @@ interface PipelinePayload {
     byStatus?: { draft?: number; stable?: number; deprecated?: number }
     observationsPending?: number
     observationsTotal?: number
+    broken?: string[]
+    conflicts?: string[]
   }
   heartbeat?: { lastInjectionAt?: string; lastObservationAt?: string }
   distillState?: {
@@ -63,6 +65,96 @@ interface PipelinePayload {
   total?: number
   counts?: Record<string, number>
   events?: readonly PipelineEventView[]
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function finiteNumber(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined
+}
+
+function stringArrayOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+}
+
+function scalarDetailOf(value: unknown): Record<string, string | number | boolean> | undefined {
+  if (!isRecord(value)) return undefined
+  const detail: Record<string, string | number | boolean> = {}
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry === 'string' || typeof entry === 'boolean' || (typeof entry === 'number' && Number.isFinite(entry))) {
+      detail[key] = entry
+    }
+  }
+  return detail
+}
+
+/** Narrow untrusted ledger JSON before any renderer assumes arrays or strings exist. */
+export function normalizePipelineData(value: unknown): PipelinePayload {
+  const input = isRecord(value) ? value : {}
+  const statusInput = isRecord(input.status) ? input.status : {}
+  const byStatusInput = isRecord(statusInput.byStatus) ? statusInput.byStatus : {}
+  const heartbeatInput = isRecord(input.heartbeat) ? input.heartbeat : {}
+  const countsInput = isRecord(input.counts) ? input.counts : {}
+  const counts: Record<string, number> = {}
+  for (const [key, count] of Object.entries(countsInput)) {
+    if (typeof count === 'number' && Number.isFinite(count)) counts[key] = count
+  }
+  const events: PipelineEventView[] = Array.isArray(input.events)
+    ? input.events.flatMap((entry) => {
+      if (!isRecord(entry) || typeof entry.at !== 'string' || typeof entry.kind !== 'string') return []
+      return [{ at: entry.at, kind: entry.kind, detail: scalarDetailOf(entry.detail) }]
+    })
+    : []
+  const distillInput = isRecord(input.distillState) ? input.distillState : undefined
+  const consolidateInput = isRecord(input.consolidateState) ? input.consolidateState : undefined
+  return {
+    status: {
+      topicCount: finiteNumber(statusInput.topicCount),
+      byStatus: {
+        draft: finiteNumber(byStatusInput.draft),
+        stable: finiteNumber(byStatusInput.stable),
+        deprecated: finiteNumber(byStatusInput.deprecated),
+      },
+      observationsPending: finiteNumber(statusInput.observationsPending),
+      observationsTotal: finiteNumber(statusInput.observationsTotal),
+      broken: stringArrayOf(statusInput.broken),
+      conflicts: stringArrayOf(statusInput.conflicts),
+    },
+    heartbeat: {
+      lastInjectionAt: optionalString(heartbeatInput.lastInjectionAt),
+      lastObservationAt: optionalString(heartbeatInput.lastObservationAt),
+    },
+    distillState: input.distillState === null ? null : distillInput === undefined ? undefined : {
+      at: optionalString(distillInput.at),
+      ok: typeof distillInput.ok === 'boolean' ? distillInput.ok : undefined,
+      reason: optionalString(distillInput.reason),
+      created: stringArrayOf(distillInput.created),
+      updated: stringArrayOf(distillInput.updated),
+      marked: finiteNumber(distillInput.marked),
+      detail: optionalString(distillInput.detail),
+    },
+    consolidateState: input.consolidateState === null ? null : consolidateInput === undefined ? undefined : {
+      at: optionalString(consolidateInput.at),
+      ok: typeof consolidateInput.ok === 'boolean' ? consolidateInput.ok : undefined,
+      calls: finiteNumber(consolidateInput.calls),
+      merged: stringArrayOf(consolidateInput.merged),
+      promoted: stringArrayOf(consolidateInput.promoted),
+      deprecated: stringArrayOf(consolidateInput.deprecated),
+      refreshed: stringArrayOf(consolidateInput.refreshed),
+      droppedOps: finiteNumber(consolidateInput.droppedOps),
+      detail: optionalString(consolidateInput.detail),
+    },
+    eventKinds: stringArrayOf(input.eventKinds),
+    total: finiteNumber(input.total),
+    counts,
+    events,
+  }
 }
 
 /** The 7 ledger kinds' display text (closed vocabulary, src/pipeline-events.ts). */
@@ -172,18 +264,34 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
   const React = ctx.React
   const tab = props.tab
   const [state, setState] = React.useState<TabLoadState>({ status: 'loading' })
+  const stateRef = React.useRef(state)
+  stateRef.current = state
   const mounted = React.useRef(true)
   const requestSeq = React.useRef(0)
 
   async function refresh(): Promise<void> {
     const seq = ++requestSeq.current
-    setState({ status: 'loading' })
+    const loading: TabLoadState = stateRef.current.data === undefined
+      ? { status: 'loading' }
+      : { ...stateRef.current, status: 'loading' }
+    stateRef.current = loading
+    setState(loading)
     try {
-      const data = await ctx.fetchPanelData(props.connection, tab.endpoint)
-      if (mounted.current && seq === requestSeq.current) setState({ status: 'ready', data })
+      const data = normalizePipelineData(await ctx.fetchPanelData(props.connection, tab.endpoint))
+      if (mounted.current && seq === requestSeq.current) {
+        const ready: TabLoadState = { status: 'ready', data }
+        stateRef.current = ready
+        setState(ready)
+      }
     } catch (error) {
       if (mounted.current && seq === requestSeq.current) {
-        setState({ status: 'error', error: error instanceof Error ? error.message : String(error) })
+        const failed: TabLoadState = {
+          status: 'error',
+          error: error instanceof Error ? error.message : String(error),
+          data: stateRef.current.data,
+        }
+        stateRef.current = failed
+        setState(failed)
       }
     }
   }
@@ -224,7 +332,7 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
     body.push(
       h('div', { className: 'tmm-placeholder' },
         h('h2', { className: 'tmm-placeholder-title' }, tab.title),
-        h('p', { className: 'tmm-placeholder-note' }, state.status === 'error' ? (state.error ?? '加载失败') : '正在从 host 读取真实数据…'),
+        h('p', { className: 'tmm-placeholder-note' }, state.status === 'error' ? (state.error ?? '加载失败') : '加载中…'),
         h('p', { className: 'tmm-placeholder-note' }, tab.note),
       ),
     )
@@ -301,6 +409,21 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
     ),
   ))
 
+  const broken = status.broken ?? []
+  const conflicts = status.conflicts ?? []
+  body.push(h('div', { className: 'pl-card' },
+    h('h3', { className: 'pl-card-title' },
+      ctx.strokeIcon(13, [['path', { d: 'M12 9v4M12 17h.01M10.3 3.9 2.2 18a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z' }]]),
+      '主题数据异常',
+    ),
+    h('div', { className: 'pl-card-note' },
+      `无法解析 ${broken.length} 个 · 冲突 ${conflicts.length} 个`,
+      broken.length === 0 ? null : h('div', null, `无法解析：${broken.join('、')}`),
+      conflicts.length === 0 ? null : h('div', null, `冲突：${conflicts.join('、')}`),
+      broken.length === 0 && conflicts.length === 0 ? '未发现异常主题。' : null,
+    ),
+  ))
+
   // Cards 5+6 — 失败/重试 / 慢道处置 (whole-ledger counts; no windowing in the payload).
   const retryCount = counts['distill-op-retry-exhausted'] ?? 0
   const invalidCount = counts['distill-op-invalid'] ?? 0
@@ -339,13 +462,15 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
         ctx.strokeIcon(13, [['path', { d: 'M12 8v5M12 16.5v.5M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18z' }]]),
         '最近事件（台账尾部）',
       ),
-      ...events.slice(-8).reverse().map((ev, i) => h('div', { className: 'pl-ev', key: `${ev.at}-${ev.kind}-${i}` },
-        h('span', { className: 'pl-ev-t' }, plTime(ev.at)),
-        h('span', { className: 'pl-ev-k' }, ev.kind),
-        h('span', { className: 'pl-ev-d' }, plDetail(ev.detail)),
-      )),
+      ...(events.length === 0
+        ? [h('div', { className: 'pl-card-note' }, '台账暂无事件。')]
+        : events.slice(-8).reverse().map((ev, i) => h('div', { className: 'pl-ev', key: `${ev.at}-${ev.kind}-${i}` },
+          h('span', { className: 'pl-ev-t' }, plTime(ev.at)),
+          h('span', { className: 'pl-ev-k' }, ev.kind),
+          h('span', { className: 'pl-ev-d' }, plDetail(ev.detail)),
+        ))),
       h('div', { className: 'pl-card-note' },
-        `数据来自面板服务 · 进入页签或手动刷新，不自动轮询`,
+        '手动刷新可获取最新台账；本页不自动轮询。',
       ),
     ),
   ))
@@ -360,7 +485,7 @@ export function createPipelineTab(ctx: TabContext): TabRegistration {
     label: 'Pipeline 健康',
     icon: props => ctx.strokeIcon(ctx.iconSize(props), [['path', { d: 'M22 12h-4l-3 8-6-16-3 8H2' }]]),
     title: 'Pipeline 健康',
-    note: '台账、distill/consolidate state 与快道心跳已接入；进 tab 或手动刷新，不自动轮询。',
+    note: '展示主题、观察、蒸馏、合并、心跳与事件台账；进入页签或手动刷新，不自动轮询。',
     endpoint: 'pipeline',
     render: props => createPipelineTabBody(ctx, props),
   }

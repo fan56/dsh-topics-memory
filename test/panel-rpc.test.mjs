@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { CONFIG_DEFAULTS, CONFIG_KEYS } from '../lib/config.js'
 import { recordPipelineEvent } from '../lib/pipeline-events.js'
-import { PANEL_API_PREFIX, PANEL_ENDPOINTS, registerPanelRpc } from '../lib/panel-rpc.js'
+import { PANEL_API_PREFIX, PANEL_ENDPOINTS, parseClientRequestFallback, registerPanelRpc } from '../lib/panel-rpc.js'
 import { TopicsService } from '../lib/service.js'
 import { BundleStore } from '../lib/store.js'
 
@@ -193,6 +193,48 @@ test('panel rpc: config returns every CONFIG_KEYS entry with current/default val
   assert.deepEqual(config.keys.find((row) => row.key === 'injectMode').choices, ['pointer', 'digest'])
   assert.deepEqual(config.keys.find((row) => row.key === 'autoInject').choices, ['on', 'off'])
   assert.equal(config.keys.find((row) => row.key === 'topK').value, 2)
+})
+
+test('panel rpc: stats route reads injections once for a consistent snapshot', async (t) => {
+  const data = await fixture(t)
+  const ctx = mockRegistrar(data)
+  registerPanelRpc(ctx, data)
+  const original = data.store.readInjectionRecords.bind(data.store)
+  let reads = 0
+  data.store.readInjectionRecords = async (...args) => {
+    reads += 1
+    return original(...args)
+  }
+  const stats = await callRoute(ctx, 'stats')
+  assert.equal(reads, 1)
+  assert.equal(stats.rounds, 2)
+  assert.equal(stats.sourceCounts.injections, 2)
+})
+
+test('panel rpc: config falls back per invalid key and marks the warning', async (t) => {
+  const data = await fixture(t)
+  data.getConfig = () => ({ ...CONFIG_DEFAULTS, topK: 'bad', usageBoost: Number.POSITIVE_INFINITY, injectMode: 7 })
+  const ctx = mockRegistrar(data)
+  registerPanelRpc(ctx, data)
+  const config = await callRoute(ctx, 'config')
+  const topK = config.keys.find(row => row.key === 'topK')
+  const usageBoost = config.keys.find(row => row.key === 'usageBoost')
+  const injectMode = config.keys.find(row => row.key === 'injectMode')
+  assert.equal(topK.value, CONFIG_DEFAULTS.topK)
+  assert.match(topK.warning, /已回退默认值/)
+  assert.equal(usageBoost.value, CONFIG_DEFAULTS.usageBoost)
+  assert.match(usageBoost.warning, /已回退默认值/)
+  assert.equal(injectMode.value, CONFIG_DEFAULTS.injectMode)
+  assert.equal(config.keys.find(row => row.key === 'totalBudget').warning, null)
+})
+
+test('panel rpc: fallback envelope parser checks type, id and method', () => {
+  const method = 'topics-memory/stats'
+  const valid = parseClientRequestFallback({ type: 'client-request', rpcId: 'rpc-1', method, payload: {} }, method)
+  assert.equal(valid.success, true)
+  assert.equal(parseClientRequestFallback({ type: 'client-request', rpcId: '', method }, method).success, false)
+  assert.equal(parseClientRequestFallback({ type: 'client-request', rpcId: 'rpc-1', method: 'other' }, method).success, false)
+  assert.equal(parseClientRequestFallback({ type: 'server-response', rpcId: 'rpc-1', method }, method).success, false)
 })
 
 test('panel rpc: rejects malformed RPC envelopes before reading data', async (t) => {
