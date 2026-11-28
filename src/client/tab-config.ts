@@ -279,7 +279,7 @@ function applyChangesToData(data: ConfigData, changes: readonly ConfigChange[]):
 
 /** Scoped prototype styles; injected here so T11 needs no shared-file edit. */
 const CONFIG_CSS = `
-.tmm-panel .tmm-config{max-width:960px;display:flex;flex-direction:column;gap:16px}
+.tmm-panel .tmm-config{max-width:720px;display:flex;flex-direction:column;gap:16px}
 .tmm-panel .tmm-config-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--tmm-text-dim);font-size:12px}
 .tmm-panel .tmm-config-note{padding:10px 12px;border:1px solid var(--tmm-border);border-radius:var(--tmm-radius-sm);background:var(--tmm-bg-elev);color:var(--tmm-text-dim);font-size:12px}
 .tmm-panel .tmm-config-card{border:1px solid var(--tmm-border);border-radius:var(--tmm-radius);background:var(--tmm-bg-elev);padding:18px}

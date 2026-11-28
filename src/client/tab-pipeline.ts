@@ -83,7 +83,7 @@ const MONO = 'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace'
 
 /** Tab-scoped stylesheet — the prototype's pl-* rules renamed, all selectors under .tmm-pipeline. */
 const PIPELINE_CSS = `
-.tmm-pipeline{--pl-ok:#54d68a;--pl-warn:#f5a623;--pl-bad:#ff6b7a;max-width:960px}
+.tmm-pipeline{--pl-ok:#54d68a;--pl-warn:#f5a623;--pl-bad:#ff6b7a;max-width:720px}
 .tmm-pipeline .pl-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;font-size:12px;color:var(--tmm-text-dim)}
 .tmm-pipeline .pl-toolbar-left{display:flex;align-items:center;gap:10px}
 .tmm-pipeline .pl-nopoll{font-size:11px;color:var(--tmm-text-faint)}

@@ -41,6 +41,7 @@ import type {
   PanelEndpoint,
   ReactApi,
   SlotsService,
+  TabActivateParams,
   TabContext,
   TabRegistration,
 } from './client/shared.ts'
@@ -165,6 +166,18 @@ void (function topicsMemoryPanel() {
 .tmm-refresh:disabled{cursor:wait;opacity:.5}
 `
 
+      /**
+       * The mounted panel's tab-switch setters, installed by TopicsMemoryPanel
+       * and uninstalled with it. activateTab stays a factory-scope function so
+       * every tab module can deep-link into a sibling tab without prop drilling.
+       */
+      let mountedPanelSwitch: ((id: string, params?: TabActivateParams) => void) | null = null
+
+      /** Minimal cross-tab navigation (T13): no-op while no panel is mounted or the id is unknown. */
+      function activateTab(id: string, params?: TabActivateParams): void {
+        if (TABS.some(tab => tab.id === id)) mountedPanelSwitch?.(id, params)
+      }
+
       /** The runtime surface handed to every tab module (types in src/client/shared.ts). */
       const tabContext: TabContext = {
         h,
@@ -173,6 +186,7 @@ void (function topicsMemoryPanel() {
         strokeIcon,
         iconSize: sizeOf,
         panelApiPrefix: PANEL_API_PREFIX,
+        activateTab,
       }
 
       /** The thin five-tab registry (order and labels = the approved prototype). */
@@ -187,6 +201,15 @@ void (function topicsMemoryPanel() {
       /** The panel page: topbar + five switchable tabs, each loading through the shared RPC wrapper. */
       function TopicsMemoryPanel(props: { connection: PanelConnection }) {
         const [active, setActive] = React.useState(TABS[0]!.id)
+        /** Deep-locate params for the tab mounted by activateTab; cleared on manual nav clicks. */
+        const [activateParams, setActivateParams] = React.useState<TabActivateParams | undefined>(undefined)
+        React.useEffect(() => {
+          mountedPanelSwitch = (id, params) => {
+            setActivateParams(params)
+            setActive(id)
+          }
+          return () => { mountedPanelSwitch = null }
+        }, [])
         return h('div', { className: 'tmm-panel' },
           h('header', { className: 'tmm-topbar' },
             h('div', { className: 'tmm-title' }, h(PanelIcon, { size: 16 }), h('h1', { className: 'tmm-h1' }, PANEL_LABEL)),
@@ -198,23 +221,28 @@ void (function topicsMemoryPanel() {
               key: tab.id, type: 'button', role: 'tab',
               'aria-selected': active === tab.id ? 'true' : 'false',
               className: active === tab.id ? 'tmm-tab tmm-tab-active' : 'tmm-tab',
-              onClick: () => setActive(tab.id),
+              onClick: () => { setActivateParams(undefined); setActive(tab.id) },
             }, h(tab.icon, { size: 14 }), h('span', null, tab.label))),
           ),
           h('div', { className: 'tmm-body' },
-            ...TABS.filter(tab => tab.id === active).map(tab => h(tab.render, { key: tab.id, tab, connection: props.connection })),
+            ...TABS.filter(tab => tab.id === active).map(tab =>
+              h(tab.render, { key: tab.id, tab, connection: props.connection, params: activateParams })),
           ),
         )
       }
 
-      /** Browser services this bundle's apply needs. */
-      const inject = ['slots', 'connection']
+      /** Browser services this bundle's apply needs (`configForms` = the settings transport, T13). */
+      const inject = ['slots', 'connection', 'configForms']
 
       /**
        * Register the navigation entry and the panel.
-       * @param ctx - browser services (`slots` guaranteed by the inject list).
+       * @param ctx - browser services (`slots`/`configForms` guaranteed by the inject list).
        */
       function apply(ctx: PanelClientContext): void {
+        // Bind the host settings transport onto the shared tab context; the
+        // config tab's safe-write main path reads it at save time, and the
+        // raw settings-wire fallback stays in place for hosts without it.
+        tabContext.configForms = ctx.configForms
         // Scoped stylesheet; removed with the plugin fiber (registry precedent).
         ctx.effect(() => {
           const doc = (globalThis as { document?: PanelDocument }).document

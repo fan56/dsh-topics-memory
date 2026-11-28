@@ -27,7 +27,7 @@
  * artifact's classic-script contract.
  */
 
-import type { PanelConnection, TabContext, TabLoadState, TabRegistration } from './shared.ts'
+import type { PanelConnection, TabActivateParams, TabContext, TabLoadState, TabRegistration } from './shared.ts'
 
 /* ------------------------------------------------------------------ *
  * Client-side structural mirrors of the T6 `topics` route payloads
@@ -212,7 +212,7 @@ function statusClass(status: string): string {
  * ------------------------------------------------------------------ */
 
 const TOPICS_CSS = `
-.tmm-panel .tmm-topics-wrap{max-width:920px}
+.tmm-panel .tmm-topics-wrap{max-width:720px}
 .tmm-panel .tmm-ws-group{margin-bottom:24px}
 .tmm-panel .tmm-ws-head{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--tmm-text-dim);margin-bottom:8px;cursor:pointer;border:none;background:transparent;font-family:inherit;padding:0;width:100%;text-align:left}
 .tmm-panel .tmm-ws-head:hover{color:var(--tmm-text)}
@@ -314,7 +314,11 @@ function renderTopicRow(
   onToggle: (slug: string) => void,
 ): unknown {
   const h = ctx.h
-  return h('div', { className: open ? 'tmm-topic-row tmm-open' : 'tmm-topic-row', key: meta.slug },
+  return h('div', {
+    className: open ? 'tmm-topic-row tmm-open' : 'tmm-topic-row',
+    key: meta.slug,
+    'data-topic-slug': meta.slug,
+  },
     h('div', {
       className: 'tmm-topic-grid',
       role: 'button',
@@ -331,11 +335,22 @@ function renderTopicRow(
   )
 }
 
+/** The DOM slice the T13 deep-locate scroll uses, read off `globalThis` (tsconfig has no DOM lib). */
+interface LocateElement {
+  getAttribute(name: string): string | null
+  scrollIntoView(options?: { block?: string }): void
+}
+
+interface LocateDocument {
+  querySelectorAll(selectors: string): { length: number; [index: number]: LocateElement }
+}
+
 /**
  * Body of the Topics tab: T6 的进 tab 加载 + 手动刷新接线原样保留，T7 在其上
- * 接入原型对齐的分组列表 + 展开详情渲染。
+ * 接入原型对齐的分组列表 + 展开详情渲染；T13 再接受 activateTab 转发的
+ * `{ topicId }` 深定位参数（列表就绪后展开对应行并滚动到它）。
  */
-function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; connection: PanelConnection }) {
+function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; connection: PanelConnection; params?: TabActivateParams }) {
   const h = ctx.h
   const React = ctx.React
   const tab = props.tab
@@ -418,6 +433,29 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
       requestSeq.current += 1
     }
   }, [])
+
+  /** T13 deep locate: activateTab hands `{ topicId }`; expand + scroll once, on the first ready list. */
+  const rawTopicId = props.params === undefined ? undefined : props.params.topicId
+  const locateSlug = typeof rawTopicId === 'string' && rawTopicId !== '' ? rawTopicId : undefined
+  const locatedRef = React.useRef(false)
+  React.useEffect(() => {
+    if (state.status !== 'ready' || locateSlug === undefined || locatedRef.current) return
+    locatedRef.current = true
+    const nextOpen = new Set(openSlugs)
+    nextOpen.add(locateSlug)
+    setOpenSlugs(nextOpen)
+    void ensureDetail(locateSlug)
+    const doc = (globalThis as { document?: LocateDocument }).document
+    if (doc === undefined) return
+    const rows = doc.querySelectorAll('.tmm-topic-row[data-topic-slug]')
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index]
+      if (row !== undefined && row !== null && row.getAttribute('data-topic-slug') === locateSlug) {
+        row.scrollIntoView({ block: 'center' })
+        break
+      }
+    }
+  }, [state.status])
 
   const statusText = state.status === 'loading'
     ? '加载中…'

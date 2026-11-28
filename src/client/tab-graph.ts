@@ -331,15 +331,6 @@ function clientToGraphPoint(svg: GraphDomElement, clientX: number, clientY: numb
   }
 }
 
-/** Reuse the shell's existing Topics tab button; topic deep-linking needs T7/registry support. */
-function jumpToTopics(button: GraphDomElement): void {
-  const panel = button.closest('.tmm-panel')
-  if (panel === null) return
-  const topicsTab = Array.from(panel.querySelectorAll('.tmm-tabs [role="tab"]'))
-    .find(tab => tab.textContent?.trim() === 'Topics')
-  topicsTab?.click()
-}
-
 const GRAPH_CSS = `
 .tmm-graph-tab{color:var(--tmm-text);font-size:13px}
 .tmm-graph-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;color:var(--tmm-text-dim);font-size:12px}
@@ -590,7 +581,7 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
                 h('div', { className: 'tmm-graph-summary-slug' }, selected.id),
                 h('button', {
                   type: 'button', className: 'tmm-graph-jump',
-                  onClick: (event: { currentTarget: GraphDomElement }) => jumpToTopics(event.currentTarget),
+                  onClick: () => ctx.activateTab('topics', { topicId: selected.id }),
                 },
                 ctx.strokeIcon(ctx.iconSize({ size: 14 }), [['path', { d: 'M7 17L17 7M17 7H9M17 7v8' }]]),
                 '跳转 Topics',

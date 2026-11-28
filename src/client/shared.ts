@@ -47,11 +47,13 @@ export interface SlotsService {
   inject(slotName: string, factory: () => unknown): unknown
 }
 
-/** Browser services this bundle's apply needs (the bundle face exports `inject: ['slots']`). */
+/** Browser services this bundle's apply needs (the bundle face exports `inject: ['slots', 'connection', 'configForms']`). */
 export interface PanelClientContext {
   slots: SlotsService
   connection: PanelConnection
   effect(effect: () => (() => void) | void, name?: string): unknown
+  /** Host settings transport; the shell binds it onto TabContext for the config tab. */
+  configForms: ConfigFormsService
 }
 
 /** The DOM slice the scoped-stylesheet injection uses, read off `globalThis` (tsconfig has no DOM lib). */
@@ -67,6 +69,23 @@ export interface TabLoadState {
   error?: string
 }
 
+/**
+ * One host settings form: the queued-field-write face of the settings domain's
+ * `ConfigForm` (dsh-client-ui-settings). The config tab writes its whitelisted
+ * keys through it when present; absence falls back to the raw settings wire.
+ */
+export interface ConfigFormLike {
+  set(field: string, value: unknown): Promise<boolean>
+}
+
+/** Host settings transport service (`configForms`, injected by the shell's apply). */
+export interface ConfigFormsService {
+  get(entryId: string): ConfigFormLike
+}
+
+/** Cross-tab deep-locate params the shell forwards to the activated tab's initial mount (T13). */
+export type TabActivateParams = Record<string, unknown>
+
 /** One tab of the panel shell: the registry entry (id / label / render / mount endpoint) plus its nav icon. */
 export interface TabRegistration {
   id: string
@@ -78,8 +97,12 @@ export interface TabRegistration {
   /** Host-side real-data route this tab mounts on (the panel API endpoint). */
   endpoint: PanelEndpoint
   icon: (props: { size?: number } | undefined) => unknown
-  /** The tab body component; T6's enter-tab load + manual-refresh wiring lives in each tab module. */
-  render(props: { tab: TabRegistration; connection: PanelConnection }): unknown
+  /**
+   * The tab body component; T6's enter-tab load + manual-refresh wiring lives
+   * in each tab module. `params` carries the activateTab deep-locate payload
+   * (e.g. `{ topicId }`) on the mount caused by a cross-tab activation.
+   */
+  render(props: { tab: TabRegistration; connection: PanelConnection; params?: TabActivateParams }): unknown
 }
 
 /** The runtime surface the shell passes to every tab module factory (values only — tab modules import types alone). */
@@ -94,4 +117,17 @@ export interface TabContext {
   iconSize(props: { size?: number } | undefined): number
   /** Host-side real-data route prefix, shown in each tab's seam line. */
   panelApiPrefix: string
+  /**
+   * Minimal cross-tab navigation (T13): switch the panel to `id` and forward
+   * `params` to that tab's initial mount. No-op while no panel is mounted or
+   * the id is unknown.
+   */
+  activateTab(id: string, params?: TabActivateParams): void
+  /**
+   * Host settings forms, bound by apply after the factory assembles this
+   * object (the service arrives with the apply context). Optional here so
+   * the factory-scope literal stays valid; the config tab falls back to the
+   * raw settings wire while it is unset.
+   */
+  configForms?: ConfigFormsService
 }
