@@ -97,7 +97,16 @@ async function flushAsync() {
   await new Promise(resolve => setImmediate(resolve))
 }
 
-const { createGraphTab, hasCrossedGraphDragThreshold, layoutGraph, normalizeGraphData, renderGraphSvgMarkup } = await loadTabModule('tab-graph')
+const {
+  computeGraphFitView,
+  computeGraphLod,
+  createGraphTab,
+  hasCrossedGraphDragThreshold,
+  layoutGraph,
+  normalizeGraphData,
+  renderGraphSvgMarkup,
+  zoomGraphViewAt,
+} = await loadTabModule('tab-graph')
 const { createConfigTab, reconcileConfigDrafts, writeConfigChanges } = await loadTabModule('tab-config')
 const { createTopicsTab } = await loadTabModule('tab-topics')
 const { createPipelineTab, normalizePipelineData } = await loadTabModule('tab-pipeline')
@@ -683,4 +692,282 @@ test('panel client: config save failure reports both the host rejection and the 
   const unreconciled = await runSaveFailureScenario(async () => { throw new Error('config 路由不可用') })
   assert.match(unreconciled.children[0], /宿主拒绝写入：top-k/)
   assert.match(unreconciled.children[0], /刷新核对失败/)
+})
+
+test('panel client: graph LOD scales node radii sublinearly and adapts detail tiers', () => {
+  const overview = computeGraphLod(0.45)
+  assert.equal(overview.tier, 'overview')
+  assert.equal(overview.showPill, false)
+  assert.equal(overview.showSublabel, false)
+  assert.ok(overview.radiusScale < 1 && overview.radiusScale >= 0.62)
+
+  const standard = computeGraphLod(1)
+  assert.equal(standard.tier, 'standard')
+  assert.equal(standard.radiusScale, 1)
+  assert.equal(standard.showPill, false)
+  assert.equal(standard.showSublabel, false)
+
+  const detailMid = computeGraphLod(1.8)
+  assert.equal(detailMid.tier, 'detail')
+  assert.equal(detailMid.showPill, true)
+  assert.equal(detailMid.showSublabel, false)
+
+  const detailHigh = computeGraphLod(3)
+  assert.equal(detailHigh.tier, 'detail')
+  assert.equal(detailHigh.showPill, true)
+  assert.equal(detailHigh.showSublabel, true)
+  assert.ok(detailHigh.radiusScale > 1 && detailHigh.radiusScale <= 1.55)
+})
+
+test('panel client: semantic zoom expands spacing, avoids colliding labels and reveals sublabels when zoomed in', () => {
+  const nodes = [
+    { id: 'hub-topic', title: 'Core Hub Topic', status: 'stable', tags: [], degree: 4 },
+    { id: 'leaf-a', title: 'Leaf Alpha Topic', status: 'draft', tags: [], degree: 0 },
+    { id: 'leaf-b', title: 'Leaf Beta Topic', status: 'deprecated', tags: [], degree: 0 },
+    { id: 'leaf-c', title: 'Leaf Gamma Topic', status: 'stable', tags: [], degree: 0 },
+  ]
+  const graph = {
+    nodes,
+    edges: [{ from: 'hub-topic', to: 'leaf-a', via: 'depends' }],
+    conclusions: new Map(),
+  }
+  const layout = {
+    nodes: [
+      { ...nodes[0], x: 400, y: 260 },
+      { ...nodes[1], x: 405, y: 268 },
+      { ...nodes[2], x: 412, y: 274 },
+      { ...nodes[3], x: 418, y: 280 },
+    ],
+  }
+
+  // At 1x, overlapping cluster keeps only the highest-priority hub label and suppresses colliding neighbors.
+  const standardSvg = renderGraphSvgMarkup(graph, layout, '', null, null, new Map(), { scale: 1, tx: 0, ty: 0 })
+  assert.match(standardSvg, /data-lod="standard"/)
+  assert.ok(standardSvg.includes('>Core Hub Topic</text>'))
+  assert.equal(standardSvg.includes('>Leaf Alpha Topic</text>'), false)
+
+  // At 0.45x overview, low-degree non-matching leaves stay unlabeled while searched/focused nodes keep labels (truncated to 14 chars).
+  const overviewSvg = renderGraphSvgMarkup(graph, layout, 'Alpha', null, null, new Map(), { scale: 0.45, tx: 0, ty: 0 })
+  assert.match(overviewSvg, /data-lod="overview"/)
+  assert.ok(overviewSvg.includes('>Leaf Alpha To…</text>'))
+  assert.equal(overviewSvg.includes('Core Hub To…</text>'), false)
+  assert.equal(overviewSvg.includes('Leaf Beta To…</text>'), false)
+
+  // At 3x centered around (409, 270), spacing expands 3x so labels separate, pills & sublabels appear, and radius grows <= 1.55x.
+  const zoomedView = zoomGraphViewAt({ scale: 1, tx: 0, ty: 0 }, 409, 270, 3)
+  const wideLayout = {
+    nodes: [
+      { ...nodes[0], x: 360, y: 220 },
+      { ...nodes[1], x: 430, y: 220 },
+      { ...nodes[2], x: 360, y: 290 },
+      { ...nodes[3], x: 430, y: 290 },
+    ],
+  }
+  const detailSvg = renderGraphSvgMarkup(graph, wideLayout, '', null, null, new Map(), zoomedView)
+  assert.match(detailSvg, /data-lod="detail"/)
+  assert.match(detailSvg, /class="tmm-graph-label-bg"/)
+  assert.match(detailSvg, /class="tmm-graph-sublabel"/)
+  assert.ok(detailSvg.includes('>Core Hub Topic</text>'))
+  assert.ok(detailSvg.includes('>Leaf Alpha Topic</text>'))
+  assert.ok(detailSvg.includes('>Leaf Beta Topic</text>'))
+  assert.ok(detailSvg.includes('>Leaf Gamma Topic</text>'))
+  // Leaf radius is 6 at 1x and <= 6 * 1.55 = 9.3 at 3x (not 18 as CSS transform would produce).
+  const leafMatch = detailSvg.match(/data-node-id="leaf-a"[^>]*>\s*<circle r="([^"]+)"/)
+  assert.ok(leafMatch)
+  assert.ok(Number(leafMatch[1]) <= 9.3)
+})
+
+test('panel client: zoomGraphViewAt preserves cursor world anchor and computeGraphFitView bounds points', () => {
+  const view0 = { scale: 1, tx: 0, ty: 0 }
+  const anchorX = 320
+  const anchorY = 190
+  const view1 = zoomGraphViewAt(view0, anchorX, anchorY, 2.5)
+  const worldBefore = { x: (anchorX - view0.tx) / view0.scale, y: (anchorY - view0.ty) / view0.scale }
+  const screenAfter = { x: worldBefore.x * view1.scale + view1.tx, y: worldBefore.y * view1.scale + view1.ty }
+  assert.ok(Math.abs(screenAfter.x - anchorX) < 1e-6)
+  assert.ok(Math.abs(screenAfter.y - anchorY) < 1e-6)
+
+  const points = [
+    { x: -200, y: -100 },
+    { x: 1400, y: 900 },
+  ]
+  const fit = computeGraphFitView(points)
+  assert.ok(fit.scale < 1 && fit.scale >= 0.35)
+  for (const p of points) {
+    const sx = p.x * fit.scale + fit.tx
+    const sy = p.y * fit.scale + fit.ty
+    assert.ok(sx >= 40 && sx <= 920)
+    assert.ok(sy >= 40 && sy <= 520)
+  }
+})
+
+test('panel client: graph wheel listener preserves `this` binding, skips CSS scale transform, and supports HUD/pan/drag/reset', async () => {
+  const states = []
+  const refs = []
+  const prevDeps = []
+  const cleanups = []
+  let stateIndex = 0
+  let refIndex = 0
+  let effectIndex = 0
+  let pendingEffects = []
+  const React = {
+    useState(initial) {
+      const idx = stateIndex++
+      if (idx === states.length) states.push(initial)
+      return [states[idx], value => {
+        states[idx] = typeof value === 'function' ? value(states[idx]) : value
+      }]
+    },
+    useRef(initial) {
+      const idx = refIndex++
+      if (idx === refs.length) refs.push({ current: initial })
+      return refs[idx]
+    },
+    useEffect(effect, deps) {
+      const idx = effectIndex++
+      const prev = prevDeps[idx]
+      const changed = prev === undefined
+        || deps === undefined
+        || deps.length !== prev.length
+        || deps.some((d, i) => !Object.is(d, prev[i]))
+      if (changed) pendingEffects.push({ idx, effect, deps })
+    },
+  }
+  const captures = []
+  const releases = []
+  const wheelListeners = []
+  const svg = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 560 }) }
+  const canvas = {
+    querySelector: selector => selector === 'svg' ? svg : null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 560 }),
+    setPointerCapture: pointerId => captures.push(pointerId),
+    releasePointerCapture: pointerId => releases.push(pointerId),
+    addEventListener(type, listener) {
+      assert.equal(this, canvas, 'addEventListener must preserve canvas receiver to avoid Illegal invocation')
+      if (type === 'wheel') wheelListeners.push(listener)
+    },
+    removeEventListener(type, listener) {
+      assert.equal(this, canvas, 'removeEventListener must preserve canvas receiver')
+      const idx = wheelListeners.indexOf(listener)
+      if (idx !== -1) wheelListeners.splice(idx, 1)
+    },
+  }
+  const nodeEl = {
+    closest: selector => selector === '[data-node-id]' ? nodeEl : null,
+    getAttribute: name => name === 'data-node-id' ? 'alpha' : null,
+  }
+  const hudBtnEl = {
+    closest: selector => selector === '[data-graph-hud]' ? hudBtnEl : null,
+    getAttribute: name => name === 'data-graph-hud' ? 'true' : null,
+  }
+  const ctx = {
+    React,
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    strokeIcon: () => null,
+    iconSize: () => 14,
+    async fetchPanelData() {
+      return {
+        nodes: [
+          { id: 'alpha', title: 'Alpha', status: 'stable', tags: [], degree: 1 },
+          { id: 'beta', title: 'Beta', status: 'draft', tags: [], degree: 1 },
+        ],
+        edges: [{ from: 'alpha', to: 'beta', via: 'depends' }],
+        conclusions: {},
+      }
+    },
+  }
+  const tab = createGraphTab(ctx)
+  const render = () => {
+    stateIndex = 0
+    refIndex = 0
+    effectIndex = 0
+    pendingEffects = []
+    const tree = tab.render({ tab, connection: {} })
+    const canvasNode = findElement(tree, element => typeof element.props?.className === 'string' && element.props.className.includes('tmm-graph-canvas'))
+    if (canvasNode?.props?.ref) canvasNode.props.ref.current = canvas
+    for (const item of pendingEffects) {
+      cleanups[item.idx]?.()
+      prevDeps[item.idx] = item.deps
+      cleanups[item.idx] = item.effect()
+    }
+    return tree
+  }
+  render()
+  await flushAsync()
+
+  let tree = render()
+  let canvasEl = findElement(tree, element => element.props?.className?.includes('tmm-graph-canvas'))
+  const stageEl = findElement(tree, element => element.props?.className === 'tmm-graph-stage')
+  assert.equal(stageEl.props.style, undefined, 'SVG stage must use semantic SVG projection instead of CSS transform')
+  assert.equal(wheelListeners.length, 1)
+
+  let prevented = false
+  wheelListeners[0]({
+    clientX: 480,
+    clientY: 280,
+    deltaY: -120,
+    deltaMode: 0,
+    preventDefault() { prevented = true },
+  })
+  assert.equal(prevented, true)
+  tree = render()
+  const badgeAfterWheel = findElement(tree, element => element.props?.className === 'tmm-graph-lod-badge').children[0]
+  assert.match(badgeAfterWheel, /124%/)
+
+  // Dragging a node while zoomed converts screen delta using the current semantic zoom.
+  canvasEl = findElement(tree, element => element.props?.className?.includes('tmm-graph-canvas'))
+  canvasEl.props.onPointerDown({
+    target: nodeEl, currentTarget: canvas, pointerId: 3, button: 0, clientX: 480, clientY: 280,
+    preventDefault() {}, stopPropagation() {},
+  })
+  canvasEl.props.onPointerMove({
+    target: nodeEl, currentTarget: canvas, pointerId: 3, buttons: 1, clientX: 492, clientY: 280,
+    preventDefault() {}, stopPropagation() {},
+  })
+  canvasEl.props.onPointerUp({
+    target: nodeEl, currentTarget: canvas, pointerId: 3, button: 0, clientX: 492, clientY: 280,
+    preventDefault() {}, stopPropagation() {},
+  })
+  assert.deepEqual(captures, [3])
+  assert.deepEqual(releases, [3])
+
+  // HUD zoom-in button increases scale; double-clicking HUD does NOT reset.
+  tree = render()
+  const hud = findElement(tree, element => element.props?.className === 'tmm-graph-hud')
+  const zoomInBtn = hud.children.find(child => child.props?.['aria-label'] === '放大视图')
+  zoomInBtn.props.onClick()
+  tree = render()
+  const badgeAfterHud = findElement(tree, element => element.props?.className === 'tmm-graph-lod-badge').children[0]
+  assert.match(badgeAfterHud, /细节 · 168%/)
+
+  canvasEl = findElement(tree, element => element.props?.className?.includes('tmm-graph-canvas'))
+  canvasEl.props.onDoubleClick({ target: hudBtnEl })
+  tree = render()
+  assert.match(findElement(tree, element => element.props?.className === 'tmm-graph-lod-badge').children[0], /168%/)
+
+  // Panning empty canvas activates is-panning and releases on pointerup.
+  canvasEl = findElement(tree, element => element.props?.className?.includes('tmm-graph-canvas'))
+  canvasEl.props.onPointerDown({
+    target: canvas, currentTarget: canvas, pointerId: 9, button: 0, clientX: 200, clientY: 200,
+    preventDefault() {}, stopPropagation() {},
+  })
+  canvasEl.props.onPointerMove({
+    target: canvas, currentTarget: canvas, pointerId: 9, buttons: 1, clientX: 240, clientY: 210,
+    preventDefault() {}, stopPropagation() {},
+  })
+  tree = render()
+  canvasEl = findElement(tree, element => element.props?.className?.includes('tmm-graph-canvas'))
+  assert.match(canvasEl.props.className, /\bis-panning\b/)
+  canvasEl.props.onPointerUp({
+    target: canvas, currentTarget: canvas, pointerId: 9, button: 0, clientX: 240, clientY: 210,
+    preventDefault() {}, stopPropagation() {},
+  })
+  tree = render()
+  canvasEl = findElement(tree, element => element.props?.className?.includes('tmm-graph-canvas'))
+  assert.doesNotMatch(canvasEl.props.className, /\bis-panning\b/)
+
+  // Double-clicking empty canvas resets back to 100%.
+  canvasEl.props.onDoubleClick({ target: canvas })
+  tree = render()
+  assert.match(findElement(tree, element => element.props?.className === 'tmm-graph-lod-badge').children[0], /标准 · 100%/)
 })
