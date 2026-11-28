@@ -228,6 +228,23 @@ test('panel rpc: config falls back per invalid key and marks the warning', async
   assert.equal(config.keys.find(row => row.key === 'totalBudget').warning, null)
 })
 
+test('panel rpc: absent optional config keys fall back silently without a warning', async (t) => {
+  const data = await fixture(t)
+  const current = { ...CONFIG_DEFAULTS }
+  delete current.zeroOpenDecay
+  delete current.usageBoost
+  data.getConfig = () => current
+  const ctx = mockRegistrar(data)
+  registerPanelRpc(ctx, data)
+  const config = await callRoute(ctx, 'config')
+  for (const key of ['zeroOpenDecay', 'usageBoost']) {
+    const row = config.keys.find(candidate => candidate.key === key)
+    assert.equal(row.value, CONFIG_DEFAULTS[key])
+    assert.equal(row.warning, null, `absent key ${key} is unset, not invalid`)
+  }
+  assert.equal(config.keys.filter(row => row.warning != null).length, 0)
+})
+
 test('panel rpc: fallback envelope parser checks type, id and method', () => {
   const method = 'topics-memory/stats'
   const valid = parseClientRequestFallback({ type: 'client-request', rpcId: 'rpc-1', method, payload: {} }, method)

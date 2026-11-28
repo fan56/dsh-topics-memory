@@ -426,9 +426,11 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
     const v: Record<string, unknown> = {}
     for (const k of CONFIG_KEYS) {
       const slot = (config as Record<string, unknown>)[k]
-      // Skip absent keys so the CONFIG_DEFAULTS fold below keeps them (an explicit
-      // undefined spread would wipe the default).
-      if (slot !== undefined) v[k] = readConfigValue(slot)
+      // Skip absent keys AND unset live refs (VolatileRef.get() → undefined) so
+      // the CONFIG_DEFAULTS fold below keeps the schema default — an explicit
+      // undefined spread would wipe it and the panel would flag the key invalid.
+      const resolved = readConfigValue(slot)
+      if (resolved !== undefined) v[k] = resolved
     }
     // Schema defaults may not be applied by bare test harnesses; fill them in.
     return { ...CONFIG_DEFAULTS, ...v } as TopicsConfigValue

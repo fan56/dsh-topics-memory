@@ -195,7 +195,7 @@ const PIPELINE_CSS = `
 .tmm-pipeline .pl-dot-faint{background:var(--tmm-text-faint)}
 .tmm-pipeline .pl-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 @media (max-width:760px){.tmm-pipeline .pl-grid{grid-template-columns:1fr}}
-.tmm-pipeline .pl-card{background:var(--tmm-bg-elev);border:1px solid var(--tmm-border);border-radius:var(--tmm-radius);padding:16px}
+.tmm-pipeline .pl-card{background:var(--tmm-bg-elev);border:1px solid var(--tmm-border);border-radius:var(--tmm-radius);padding:16px;margin-bottom:16px}
 .tmm-pipeline .pl-card-title{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--tmm-text);margin-bottom:10px}
 .tmm-pipeline .pl-card-title code{font-family:${MONO};font-size:10px;color:var(--tmm-text-faint)}
 .tmm-pipeline .pl-kind{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--tmm-border);font-size:12px}
@@ -210,6 +210,7 @@ const PIPELINE_CSS = `
 .tmm-pipeline .pl-ev-k{font-family:${MONO};color:var(--pl-warn);font-size:11px;min-width:160px}
 .tmm-pipeline .pl-ev-d{color:var(--tmm-text-dim);flex:1;word-break:break-all}
 .tmm-pipeline .pl-card-note{margin-top:12px;font-size:11px;color:var(--tmm-text-faint);line-height:1.6}
+.tmm-pipeline .pl-refresh-error{margin-bottom:16px;border:1px solid var(--pl-bad);border-radius:var(--tmm-radius-sm);padding:8px 12px;color:var(--pl-bad);font-size:12px;background:rgba(255,107,122,.08)}
 `
 
 /** ISO timestamp → `MM-DD HH:mm` (ledger timestamps are always UTC ISO). */
@@ -339,12 +340,23 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
     return h('div', { className: 'tmm-pipeline' }, ...body)
   }
 
+  // A failed manual refresh must not swallow the reason: keep the last-good
+  // snapshot and surface the error inline below the toolbar.
+  if (state.status === 'error') {
+    body.push(h('div', { className: 'pl-refresh-error', role: 'alert' }, state.error ?? '刷新失败'))
+  }
+
   const now = Date.now()
   const status = data.status ?? {}
   const byStatus = status.byStatus ?? {}
   const counts = data.counts ?? {}
   const events = data.events ?? []
-  const kinds = data.eventKinds ?? Object.keys(KIND_DESC)
+  // normalizePipelineData folds a missing list into [] — fall back to the
+  // closed 7-kind vocabulary on absent OR empty so the ledger table never
+  // degenerates to "0 种事件" on a malformed payload.
+  const kinds = data.eventKinds !== undefined && data.eventKinds.length > 0
+    ? data.eventKinds
+    : Object.keys(KIND_DESC)
 
   // Latest timestamp per kind, computed from the events tail the payload carries.
   const lastByKind = new Map<string, string>()
@@ -420,7 +432,7 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
       `无法解析 ${broken.length} 个 · 冲突 ${conflicts.length} 个`,
       broken.length === 0 ? null : h('div', null, `无法解析：${broken.join('、')}`),
       conflicts.length === 0 ? null : h('div', null, `冲突：${conflicts.join('、')}`),
-      broken.length === 0 && conflicts.length === 0 ? '未发现异常主题。' : null,
+      broken.length === 0 && conflicts.length === 0 ? h('div', null, '未发现异常主题。') : null,
     ),
   ))
 
@@ -449,9 +461,10 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
       ),
       ...kinds.map((kind) => h('div', { className: 'pl-kind', key: kind },
         h('code', null, kind),
-        h('span', { className: 'pl-kind-desc' }, KIND_DESC[kind] ?? ''),
+        // Prototype-named kinds (toString etc.) must not read inherited props.
+        h('span', { className: 'pl-kind-desc' }, Object.hasOwn(KIND_DESC, kind) ? KIND_DESC[kind]! : ''),
         h('span', { className: 'pl-kind-last' }, lastByKind.has(kind) ? plTime(lastByKind.get(kind)) : '—'),
-        h('span', { className: 'pl-kind-n' }, counts[kind] ?? 0),
+        h('span', { className: 'pl-kind-n' }, Object.hasOwn(counts, kind) ? counts[kind]! : 0),
       )),
       h('div', { className: 'pl-card-note' },
         `台账共 ${data.total ?? 0} 条 · 最近展示 ${events.length} 条，「—」表示近期未出现该事件`,

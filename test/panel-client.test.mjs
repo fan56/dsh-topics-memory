@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import vm from 'node:vm'
@@ -83,14 +82,25 @@ function findElement(node, predicate) {
   return findElement(node.children, predicate)
 }
 
+function collectElements(node, predicate, out = []) {
+  if (Array.isArray(node)) {
+    for (const child of node) collectElements(child, predicate, out)
+    return out
+  }
+  if (node === null || typeof node !== 'object') return out
+  if (predicate(node)) out.push(node)
+  collectElements(node.children, predicate, out)
+  return out
+}
+
 async function flushAsync() {
   await new Promise(resolve => setImmediate(resolve))
 }
 
 const { createGraphTab, hasCrossedGraphDragThreshold, layoutGraph, normalizeGraphData, renderGraphSvgMarkup } = await loadTabModule('tab-graph')
-const { reconcileConfigDrafts, writeConfigChanges } = await loadTabModule('tab-config')
+const { createConfigTab, reconcileConfigDrafts, writeConfigChanges } = await loadTabModule('tab-config')
 const { createTopicsTab } = await loadTabModule('tab-topics')
-const { normalizePipelineData } = await loadTabModule('tab-pipeline')
+const { createPipelineTab, normalizePipelineData } = await loadTabModule('tab-pipeline')
 
 test('panel client: graph SVG escapes malicious node id/title/status and never injects tags', () => {
   const node = {
@@ -233,6 +243,104 @@ test('panel client: graph pointer click stays below the drag threshold and selec
   tree = render()
   assert.equal(findElement(tree, element => element.props?.className === 'tmm-graph-summary-title').children[0], 'Alpha')
   assert.deepEqual(captures, [7])
+})
+
+/** Single-node graph tab harness for the drag-state leak regression tests. */
+async function setupGraphTabHarness() {
+  const harness = createHookHarness()
+  const captures = []
+  const releases = []
+  const svg = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 560 }) }
+  const canvas = {
+    querySelector: selector => selector === 'svg' ? svg : null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 560 }),
+    setPointerCapture: pointerId => captures.push(pointerId),
+    releasePointerCapture: pointerId => releases.push(pointerId),
+  }
+  const node = {
+    closest: () => node,
+    getAttribute: name => name === 'data-node-id' ? 'alpha' : null,
+  }
+  const ctx = {
+    React: harness.React,
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    strokeIcon: () => null,
+    iconSize: () => 14,
+    async fetchPanelData() {
+      return { nodes: [{ id: 'alpha', title: 'Alpha', status: 'stable', tags: [], degree: 0 }], edges: [], conclusions: {} }
+    },
+  }
+  const tab = createGraphTab(ctx)
+  const render = (runEffects = false) => harness.render(() => tab.render({ tab, connection: {} }), runEffects)
+  render(true)
+  await flushAsync()
+  const canvasOf = () => findElement(render(), element => element.props?.className === 'tmm-graph-canvas')
+  const summaryTitle = () => findElement(render(), element => element.props?.className === 'tmm-graph-summary-title').children[0]
+  const pointerEvent = overrides => ({
+    target: node, currentTarget: canvas, pointerId: 7,
+    preventDefault() {}, stopPropagation() {},
+    ...overrides,
+  })
+  return { canvas, node, canvasOf, render, summaryTitle, pointerEvent, captures, releases }
+}
+
+test('panel client: drag released off-canvas cannot stick to a buttonless cursor', async () => {
+  const { canvas, node, canvasOf, render, summaryTitle, pointerEvent, captures } = await setupGraphTabHarness()
+
+  // Hover shows the tooltip, then pressing and leaving the canvas before the
+  // 3px threshold must drop the abandoned press AND the stale tooltip.
+  canvasOf().props.onPointerMove(pointerEvent({ clientX: 40, clientY: 40 }))
+  assert.ok(findElement(render(), element => element.props?.className === 'tmm-graph-tooltip'))
+  canvasOf().props.onPointerDown(pointerEvent({ clientX: 40, clientY: 40 }))
+  canvasOf().props.onPointerLeave()
+  assert.equal(findElement(render(), element => element.props?.className === 'tmm-graph-tooltip'), undefined)
+  assert.deepEqual(captures, [])
+
+  // The cursor re-enters with the left button already released (buttons=0):
+  // no sticky drag may start, and the node stays unselected.
+  canvasOf().props.onPointerMove(pointerEvent({ buttons: 0, clientX: 150, clientY: 150 }))
+  assert.deepEqual(captures, [])
+  assert.equal(summaryTitle(), '未选中')
+
+  // Same guard without a leave: crossing the threshold with buttons=0 cancels
+  // instead of arming capture.
+  canvasOf().props.onPointerDown(pointerEvent({ clientX: 150, clientY: 150 }))
+  canvasOf().props.onPointerMove(pointerEvent({ buttons: 0, clientX: 160, clientY: 160 }))
+  assert.deepEqual(captures, [])
+  canvasOf().props.onPointerUp(pointerEvent({ clientX: 160, clientY: 160 }))
+  assert.equal(summaryTitle(), '未选中')
+
+  // A synthetic event without button still presses and selects on release
+  // (undefined passes the primary-button guard).
+  canvasOf().props.onPointerDown(pointerEvent({ clientX: 160, clientY: 160 }))
+  canvasOf().props.onPointerUp(pointerEvent({ clientX: 160, clientY: 160 }))
+  assert.equal(summaryTitle(), 'Alpha')
+})
+
+test('panel client: pointercancel never selects, right button is ignored and click suppress is consumed once', async () => {
+  const { canvas, node, canvasOf, summaryTitle, pointerEvent, releases } = await setupGraphTabHarness()
+
+  // A cancelled gesture only releases capture and drops the press.
+  canvasOf().props.onPointerDown(pointerEvent({ clientX: 100, clientY: 100 }))
+  canvasOf().props.onPointerCancel(pointerEvent({ clientX: 100, clientY: 100 }))
+  assert.deepEqual(releases, [7])
+  canvasOf().props.onPointerUp(pointerEvent({ clientX: 100, clientY: 100 }))
+  assert.equal(summaryTitle(), '未选中')
+
+  // A non-primary button never starts a press.
+  canvasOf().props.onPointerDown(pointerEvent({ button: 2, clientX: 100, clientY: 100 }))
+  canvasOf().props.onPointerUp(pointerEvent({ button: 2, clientX: 100, clientY: 100 }))
+  assert.equal(summaryTitle(), '未选中')
+
+  // Drag release leaves a one-shot suppress; the trailing click that lands on
+  // the canvas consumes it, so a later real click on the node still selects.
+  canvasOf().props.onPointerDown(pointerEvent({ clientX: 100, clientY: 100 }))
+  canvasOf().props.onPointerMove(pointerEvent({ clientX: 103, clientY: 100 }))
+  canvasOf().props.onPointerUp(pointerEvent({ clientX: 103, clientY: 100 }))
+  assert.equal(summaryTitle(), '未选中')
+  canvasOf().props.onClick({ target: canvas })
+  canvasOf().props.onClick({ target: node })
+  assert.equal(summaryTitle(), 'Alpha')
 })
 
 test('panel client: config form writes all changed keys in one mutate call', async () => {
@@ -446,9 +554,133 @@ test('panel client: topics detail response from before refresh cannot poison the
   assert.equal(detailRequests.length, 2, 'stale ready detail must not satisfy the post-refresh expansion')
 })
 
-test('panel client: bundled artifact passes node --check and carries no module syntax', () => {
+test('panel client: bundled artifact parses as a classic script and carries no module syntax', () => {
   const artifact = new URL('../lib/client.js', import.meta.url)
-  const checked = spawnSync(process.execPath, ['--check', artifact.pathname], { encoding: 'utf8' })
-  assert.equal(checked.status, 0, checked.stderr || checked.error?.message || 'node --check failed')
+  // build-client.mjs gates the artifact with vm.Script (Classic Script
+  // semantics); node --check would misparse it as ESM under "type": "module".
+  new vm.Script(readFileSync(artifact, 'utf8'), { filename: artifact.pathname })
   assert.doesNotMatch(readFileSync(artifact, 'utf8'), /^\s*(?:import|export)\s/m)
+})
+
+test('panel client: pipeline refresh failure keeps the last snapshot and shows an inline alert', async () => {
+  const harness = createHookHarness()
+  const payload = {
+    status: { topicCount: 3, observationsPending: 1 },
+    eventKinds: ['slow-lane-outcome'],
+    counts: { 'slow-lane-outcome': 2 },
+    total: 2,
+    events: [{ at: '2026-11-28T00:00:00Z', kind: 'slow-lane-outcome', detail: { outcome: 'delivered' } }],
+  }
+  let calls = 0
+  const ctx = {
+    React: harness.React,
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    strokeIcon: () => null,
+    iconSize: () => 14,
+    async fetchPanelData() {
+      calls += 1
+      if (calls === 1) return payload
+      throw new Error('pipeline ledger 读失败')
+    },
+  }
+  const tab = createPipelineTab(ctx)
+  const render = (runEffects = false) => harness.render(() => tab.render({ tab, connection: {} }), runEffects)
+  render(true)
+  await flushAsync()
+  assert.ok(findElement(render(), element => element.props?.className === 'pl-stat'), 'first load must render cards')
+
+  findElement(render(), element => element.props?.className === 'tmm-refresh').props.onClick()
+  await flushAsync()
+  await flushAsync()
+  const tree = render()
+  const alert = findElement(tree, element => element.props?.className === 'pl-refresh-error')
+  assert.ok(alert, 'the failure reason must be surfaced inline')
+  assert.equal(alert.props.role, 'alert')
+  assert.equal(alert.children[0], 'pipeline ledger 读失败')
+  assert.ok(findElement(tree, element => element.props?.className === 'pl-stat'), 'the last-good snapshot must survive')
+})
+
+test('panel client: pipeline kind table falls back without eventKinds and never reads prototype keys', async () => {
+  const harness = createHookHarness()
+  const ctx = {
+    React: harness.React,
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    strokeIcon: () => null,
+    iconSize: () => 14,
+    async fetchPanelData() { return { total: 3 } },
+  }
+  const tab = createPipelineTab(ctx)
+  const render = (runEffects = false) => harness.render(() => tab.render({ tab, connection: {} }), runEffects)
+  render(true)
+  await flushAsync()
+  const fallbackRows = collectElements(render(), element => element.props?.className === 'pl-kind')
+  assert.equal(fallbackRows.length, 7, 'an absent eventKinds list must fall back to the 7 known kinds')
+  assert.ok(fallbackRows.some(row => findElement(row, el => el.type === 'code' && el.children[0] === 'slow-lane-outcome')))
+
+  ctx.fetchPanelData = async () => ({
+    total: 1,
+    eventKinds: ['toString', 'constructor', 'slow-lane-outcome'],
+    counts: { 'slow-lane-outcome': 2 },
+  })
+  render(true)
+  await flushAsync()
+  const rows = collectElements(render(), element => element.props?.className === 'pl-kind')
+  assert.equal(rows.length, 3)
+  const toStringRow = rows.find(row => findElement(row, el => el.type === 'code' && el.children[0] === 'toString'))
+  assert.ok(toStringRow)
+  assert.equal(findElement(toStringRow, el => el.props?.className === 'pl-kind-desc').children[0], '')
+  assert.equal(findElement(toStringRow, el => el.props?.className === 'pl-kind-n').children[0], 0)
+  const knownRow = rows.find(row => findElement(row, el => el.type === 'code' && el.children[0] === 'slow-lane-outcome'))
+  assert.equal(findElement(knownRow, el => el.props?.className === 'pl-kind-n').children[0], 2)
+})
+
+test('panel client: config save failure reports both the host rejection and the reconciliation result', async () => {
+  const configPayload = () => ({
+    keyCount: 2,
+    keys: [
+      { key: 'topK', displayKey: 'top-k', type: 'number', defaultValue: 4, value: 2, choices: null, warning: null },
+      { key: 'injectMode', displayKey: 'inject-mode', type: 'string', defaultValue: 'pointer', value: 'pointer', choices: ['pointer', 'digest'] },
+    ],
+  })
+
+  async function runSaveFailureScenario(secondFetch) {
+    const harness = createHookHarness()
+    let calls = 0
+    const ctx = {
+      React: harness.React,
+      h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+      strokeIcon: () => null,
+      iconSize: () => 14,
+      configForms: { get: () => ({ mutate: async () => false }) },
+      async fetchPanelData() {
+        calls += 1
+        if (calls === 1) return configPayload()
+        return secondFetch()
+      },
+    }
+    const tab = createConfigTab(ctx)
+    const render = (runEffects = false) => harness.render(() => tab.render({ tab, connection: {} }), runEffects)
+    render(true)
+    await flushAsync()
+    findElement(render(), element => element.props?.id === 'tmm-config-topK')
+      .props.onChange({ target: { value: '3' } })
+    findElement(render(), element => element.props?.className === 'tmm-config-save').props.onClick()
+    await flushAsync()
+    await flushAsync()
+    const message = findElement(render(), element =>
+      typeof element.props?.className === 'string' && element.props.className.includes('tmm-config-message'))
+    assert.ok(message, 'the save result message must be visible')
+    return message
+  }
+
+  // Host rejected the write, the reconciliation refresh succeeded.
+  const reconciled = await runSaveFailureScenario(async () => configPayload())
+  assert.equal(reconciled.props.role, 'alert')
+  assert.match(reconciled.children[0], /宿主拒绝写入：top-k/)
+  assert.match(reconciled.children[0], /已刷新核对（宿主当前值：top-k=2）/)
+
+  // Host rejected the write and the reconciliation refresh itself failed.
+  const unreconciled = await runSaveFailureScenario(async () => { throw new Error('config 路由不可用') })
+  assert.match(unreconciled.children[0], /宿主拒绝写入：top-k/)
+  assert.match(unreconciled.children[0], /刷新核对失败/)
 })

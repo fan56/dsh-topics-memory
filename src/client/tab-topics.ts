@@ -368,7 +368,6 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
 
   async function refresh(): Promise<void> {
     const seq = ++requestSeq.current
-    locatedRef.current = false
     setState({ status: 'loading' })
     detailsRef.current = new Map()
     setDetails(new Map())
@@ -438,18 +437,23 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
     }
   }, [])
 
-  /** T13 deep locate: activateTab hands `{ topicId }`; expand + scroll once, on the first ready list. */
+  /**
+   * T13 deep locate: activateTab hands `{ topicId }`; expand + scroll once per
+   * target slug. Keyed by slug (not a plain boolean): a plain manual refresh
+   * must NOT re-jump to a target the user already collapsed (L1), while a new
+   * activateTab param (or the 刷新并重试 button) still re-locates.
+   */
   const rawTopicId = props.params === undefined ? undefined : props.params.topicId
   const locateSlug = typeof rawTopicId === 'string' && rawTopicId !== '' ? rawTopicId : undefined
-  const locatedRef = React.useRef(false)
+  const locatedRef = React.useRef<string | null>(null)
   React.useEffect(() => {
-    if (state.status !== 'ready' || locateSlug === undefined || locatedRef.current) return
+    if (state.status !== 'ready' || locateSlug === undefined || locatedRef.current === locateSlug) return
     const list = topicsListOf(state.data)
     if (!list.topics.some(topic => topic.slug === locateSlug)) {
       setLocateError(`未找到主题：${locateSlug}`)
       return
     }
-    locatedRef.current = true
+    locatedRef.current = locateSlug
     setLocateError(null)
     const nextOpen = new Set(openSlugs)
     nextOpen.add(locateSlug)
@@ -517,7 +521,7 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
             locateError,
             h('button', {
               type: 'button', className: 'tmm-refresh',
-              onClick: () => { locatedRef.current = false; setLocateError(null); void refresh() },
+              onClick: () => { locatedRef.current = null; setLocateError(null); void refresh() },
             }, '刷新并重试'),
           ),
           h('div', { className: 'tmm-ws-group' },

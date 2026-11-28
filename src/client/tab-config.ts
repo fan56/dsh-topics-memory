@@ -51,7 +51,7 @@ interface EditableConfigSpec {
 /** UI guardrails; host schema remains authoritative for persisted values. */
 const EDITABLE_CONFIG_SPECS: readonly EditableConfigSpec[] = [
   { key: 'totalBudget', kind: 'number', min: 0, step: 1, integer: true, hint: '注入总 token 预算' },
-  { key: 'topK', kind: 'number', min: 0, max: 4, step: 1, integer: true, hint: '每轮注入条目上限（ADR 0006：≤4）' },
+  { key: 'topK', kind: 'number', min: 0, max: 4, step: 1, integer: true, hint: '每轮注入条目上限（≤4）' },
   { key: 'perTopicBudget', kind: 'number', min: 0, step: 1, integer: true, hint: '单条目截断 token 数' },
   { key: 'matchThreshold', kind: 'number', min: 0, max: 1, step: 0.01, hint: '注入分数阈值（见统计 tab near-miss 分桶）' },
   { key: 'injectMode', kind: 'string', hint: 'pointer=只给指引链接，digest=正文摘要' },
@@ -305,7 +305,9 @@ function applyChangesToData(data: ConfigData, changes: readonly ConfigChange[]):
   const values = new Map<string, ConfigPrimitive>(changes.map(change => [change.key, change.value]))
   return {
     ...data,
-    keys: data.keys.map(row => values.has(row.key) ? { ...row, value: values.get(row.key)! } : row),
+    // A freshly written legal value clears the row's server warning — keeping
+    // it would keep claiming the key "已回退默认值" until the next refresh.
+    keys: data.keys.map(row => values.has(row.key) ? { ...row, value: values.get(row.key)!, warning: null } : row),
   }
 }
 

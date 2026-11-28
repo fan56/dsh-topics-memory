@@ -288,6 +288,9 @@ interface GraphPointerEvent {
   currentTarget: GraphDomElement
   pointerId: number
   button?: number
+  /** Standard PointerEvent field; synthetic events may omit it, so every
+   *  check must guard with `typeof === 'number'` before testing bits. */
+  buttons?: number
   clientX: number
   clientY: number
   preventDefault(): void
@@ -455,8 +458,23 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
     dragRef.current = null
   }
 
+  /**
+   * Abandon the current press without selecting: release capture, keep the
+   * one-shot click suppress and drop the drag state. Used for pointercancel
+   * and for the off-canvas button-release recovery below.
+   */
+  function cancelDrag(event: GraphPointerEvent): void {
+    const drag = dragRef.current
+    if (drag === null || drag.pointerId !== event.pointerId) return
+    suppressClickRef.current = drag.id
+    try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch { /* capture may already be released */ }
+    dragRef.current = null
+  }
+
   function onPointerDown(event: GraphPointerEvent): void {
-    if (event.button !== 0) return
+    // Synthetic events (assistive tech, tests) may omit button — let them pass;
+    // only a real non-primary button press is rejected.
+    if (event.button !== undefined && event.button !== 0) return
     const element = closestNode(event.target)
     const id = element?.getAttribute('data-node-id')
     const svg = event.currentTarget.querySelector('svg')
@@ -468,6 +486,12 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
   function onPointerMove(event: GraphPointerEvent): void {
     const drag = dragRef.current
     if (drag !== null && drag.pointerId === event.pointerId) {
+      // Before capture arms, a pointerup outside the canvas never reaches us;
+      // a buttonless cursor moving back in must not resume a sticky drag.
+      if (typeof event.buttons === 'number' && (event.buttons & 1) === 0) {
+        cancelDrag(event)
+        return
+      }
       if (!drag.moved && !hasCrossedGraphDragThreshold(drag, event.clientX, event.clientY)) return
       const svg = event.currentTarget.querySelector('svg')
       if (svg === null) return
@@ -507,17 +531,34 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
     endDrag(event)
   }
 
+  function onPointerCancel(event: GraphPointerEvent): void {
+    // A cancelled gesture (touch takeover, system gesture, blur) must never
+    // select — only release capture and drop the press.
+    cancelDrag(event)
+  }
+
   function onPointerLeave(): void {
-    if (dragRef.current === null) setHover(null)
+    const drag = dragRef.current
+    if (drag !== null) {
+      // Left the canvas before capture armed: no pointerup will arrive here,
+      // so the press is abandoned — drop it and the stale tooltip.
+      if (!drag.moved) {
+        dragRef.current = null
+        setHover(null)
+      }
+      return
+    }
+    setHover(null)
   }
 
   function onClick(event: { target: GraphDomElement }): void {
+    // One-shot consumption: clear first so a trailing drag click that lands
+    // on the canvas (not a node) cannot poison the next real click.
+    const suppressed = suppressClickRef.current
+    suppressClickRef.current = null
     const id = closestNode(event.target)?.getAttribute('data-node-id') ?? null
     if (id === null) return
-    if (suppressClickRef.current === id) {
-      suppressClickRef.current = null
-      return
-    }
+    if (suppressed === id) return
     setSelectedId(id)
   }
 
@@ -557,7 +598,7 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
           h('div', { className: 'tmm-graph-main' },
             h('div', {
               className: 'tmm-graph-canvas',
-              onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp,
+              onPointerDown, onPointerMove, onPointerUp, onPointerCancel,
               onPointerLeave, onClick, onKeyDown,
             },
             h('div', {

@@ -122,13 +122,30 @@ export function parseClientRequestFallback(raw: unknown, expectedMethod: string)
   }
 }
 
-async function parseClientRequest(raw: unknown, expectedMethod: string): Promise<ReturnType<typeof parseClientRequestFallback>> {
+let fallbackWarned = false
+
+/**
+ * Parse the client-request envelope. Only the optional-schema import is
+ * fallible by design — a `safeParse` throw is a broken schema and must
+ * surface as io_error instead of silently widening validation to the loose
+ * structural fallback.
+ */
+async function parseClientRequest(
+  raw: unknown,
+  expectedMethod: string,
+  onFallback?: (message: string) => void,
+): Promise<ReturnType<typeof parseClientRequestFallback>> {
+  let schema: ClientRequestSchema
   try {
-    const schema = await loadClientRequestSchema()
-    return schema.safeParse(raw)
+    schema = await loadClientRequestSchema()
   } catch {
+    if (!fallbackWarned) {
+      fallbackWarned = true
+      onFallback?.('clientRequestSchema 不可用，topics-memory 面板路由启用结构化兜底校验')
+    }
     return parseClientRequestFallback(raw, expectedMethod)
   }
+  return schema.safeParse(raw)
 }
 
 /** List/read endpoints take no arguments; `{}` is the client wrapper default. */
@@ -169,6 +186,16 @@ function failureOf(error: unknown): { code: string; message: string; details: Re
 export function registerPanelRpc(ctx: Context, data: PanelRpcData): void {
   const connection = (ctx as unknown as { connection?: ConnectionFetchRegistrar }).connection
   if (connection?.fetch?.register === undefined) return
+
+  const warn = (message: string): void => {
+    try {
+      const logger = (ctx as unknown as { logger?: { warn?: (m: string) => void; error?: (m: string) => void } }).logger
+      const sink = logger?.warn ?? logger?.error
+      sink?.call(logger, message)
+    } catch {
+      // contained — a missing/broken logger must not break the routes
+    }
+  }
 
   const handlers: Record<PanelEndpoint, (payload: unknown) => Promise<unknown>> = {
     topics: async (payload) => {
@@ -241,8 +268,13 @@ export function registerPanelRpc(ctx: Context, data: PanelRpcData): void {
         const defaultValue = CONFIG_DEFAULTS[key]
         const rawValue: unknown = current[key]
         const type = typeof defaultValue
-        const valid = typeof rawValue === type && (type !== 'number' || Number.isFinite(rawValue))
-        const value = valid ? rawValue as string | number | boolean : defaultValue
+        // An absent key (undefined) is "unset", not invalid: fall back to the
+        // default silently. Only a present wrong-type / non-finite value warns,
+        // otherwise optional keys would spam the panel with false alarms.
+        const missing = rawValue === undefined
+        const invalid = !missing
+          && (typeof rawValue !== type || (type === 'number' && !Number.isFinite(rawValue)))
+        const value = missing || invalid ? defaultValue : rawValue as string | number | boolean
         const choices = CONFIG_CHOICES[key] ?? (typeof defaultValue === 'boolean' ? ['on', 'off'] : null)
         return {
           key,
@@ -251,7 +283,7 @@ export function registerPanelRpc(ctx: Context, data: PanelRpcData): void {
           defaultValue,
           value,
           choices,
-          warning: valid ? null : `配置值类型无效或非有限，已回退默认值 ${displayKey(key)}=${String(defaultValue)}`,
+          warning: invalid ? `配置值类型无效或非有限，已回退默认值 ${displayKey(key)}=${String(defaultValue)}` : null,
         }
       })
       return {
@@ -281,7 +313,7 @@ export function registerPanelRpc(ctx: Context, data: PanelRpcData): void {
         }
         let rpcId = isRecord(raw) && typeof raw.rpcId === 'string' ? raw.rpcId : undefined
         try {
-          const envelope = await parseClientRequest(raw, method)
+          const envelope = await parseClientRequest(raw, method, warn)
           if (!envelope.success || envelope.data.method !== method) {
             return Response.json({ error: 'invalid_rpc_envelope' }, { status: 400 })
           }
