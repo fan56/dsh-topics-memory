@@ -97,7 +97,7 @@ void (function topicsMemoryPanel() {
         static getDerivedStateFromError(): { failed: boolean } {
           return { failed: true }
         }
-        componentDidCatch(): void {}
+        componentDidCatch(error: unknown): void { console.error('[topics-memory] tab render failed', error) }
         render(): unknown {
           return this.state.failed
             ? h('div', { className: 'tmm-placeholder' },
@@ -260,11 +260,18 @@ void (function topicsMemoryPanel() {
        * @param ctx - browser services (`slots`/`connection` guaranteed by the inject list).
        */
       function apply(ctx: PanelClientContext): void {
-        // Bind the host settings transport when present. Keeping it out of the
-        // static inject list lets the raw settings-wire fallback serve hosts
-        // without ui-settings instead of blocking the whole panel.
-        tabContext.configForms = ctx.configForms
-        ctx.inject?.(['configForms'], scope => { tabContext.configForms = scope.configForms })
+        // Bind the host settings transport only from the dynamic inject scope.
+        // Keeping it out of the static inject list lets the raw settings-wire
+        // fallback serve hosts without ui-settings instead of blocking the panel.
+        ctx.inject?.(['configForms'], scope => {
+          scope.effect(() => {
+            const configForms = scope.configForms
+            tabContext.configForms = configForms
+            return () => {
+              if (tabContext.configForms === configForms) tabContext.configForms = undefined
+            }
+          }, 'topics-memory: config forms')
+        })
         // Scoped stylesheet; removed with the plugin fiber (registry precedent).
         ctx.effect(() => {
           const doc = (globalThis as { document?: PanelDocument }).document

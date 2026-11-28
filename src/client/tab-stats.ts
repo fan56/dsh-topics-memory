@@ -244,7 +244,7 @@ function renderStats(ctx: TabContext, data: unknown): unknown {
       ),
     ),
 
-    hint(ctx, `数据源：injections.jsonl ${countOf(source, 'injections')} 条 / opens.jsonl ${countOf(source, 'opens')} 条；avgBudgetUtilization 为 ilog.ts 口径的平均 usedTokens（非百分比）。`),
+    hint(ctx, `数据源：injections.jsonl ${countOf(source, 'injections')} 条 / opens.jsonl ${countOf(source, 'opens')} 条；平均预算使用量按实际注入 token 统计，不是百分比。`),
   )
 }
 

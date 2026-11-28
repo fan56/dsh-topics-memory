@@ -53,9 +53,13 @@ const SEAM_INDENT = '            '
 
 async function readTabFragment(name) {
   const source = await readFile(path.join(clientDir, `${name}.js`), 'utf8')
+  const nonFunctionExport = source.match(/^export\s+(?!(?:async\s+)?function\b).*$/m)?.[0].trim()
+  if (nonFunctionExport !== undefined) {
+    return { fail: `${name}.js exports a non-function declaration (${nonFunctionExport}) — tab modules may only export functions` }
+  }
   // The tab modules are `export function`-only ESM; drop the prefix. `import`
   // never appears: their imports are type-only and erased by tsc.
-  const stripped = source.replace(/^export (?=(?:async )?(?:function|const|let|var|class)\b)/gm, '')
+  const stripped = source.replace(/^export (?=(?:async )?function\b)/gm, '')
   if (moduleSyntax(stripped) !== undefined) {
     return { fail: `${name}.js still carries module syntax (${moduleSyntax(stripped)}) — a tab module may only declare functions` }
   }

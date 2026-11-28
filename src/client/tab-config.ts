@@ -228,8 +228,9 @@ async function settingsRevision(connection: PanelConnection): Promise<number> {
 
 /**
  * Write all changed keys in one host mutation. ConfigFormController.mutate
- * queues a single revision-fenced request; the raw settings-wire fallback
- * mirrors that describe → mutate sequence without importing host runtime code.
+ * queues one mutation request; without expectedRevision the first save may not
+ * carry a revision fence. The raw settings-wire fallback mirrors the
+ * describe → mutate sequence and passes the observed revision explicitly.
  */
 export async function writeConfigChanges(
   ctx: ConfigTabContext,
@@ -331,7 +332,7 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
   draftsRef.current = drafts
   dirtyRef.current = dirtyKeys
 
-  async function refresh(): Promise<void> {
+  async function refresh(): Promise<boolean> {
     const seq = ++requestSeq.current
     setState({ status: 'loading' })
     try {
@@ -345,12 +346,14 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
         draftsRef.current = nextDrafts
         setDrafts(nextDrafts)
         setState({ status: 'ready', data })
+        return true
       }
     } catch (error) {
       if (mounted.current && seq === requestSeq.current) {
         setState({ status: 'error', error: configErrorMessage(error) })
       }
     }
+    return false
   }
 
   React.useEffect(() => {
@@ -424,8 +427,8 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
         const failure = `${configErrorMessage(error)}；本次提交键：${submittedKeys}`
         setSaveStatus('error')
         setSaveMessage(`${failure}；正在刷新核对…`)
-        await refresh()
-        if (mounted.current) setSaveMessage(`${failure}；已刷新核对`)
+        const refreshed = await refresh()
+        if (mounted.current) setSaveMessage(`${failure}；${refreshed ? '已刷新核对' : '刷新核对失败'}`)
       }
     } finally {
       saving.current = false
@@ -454,6 +457,9 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
       h('div', { className: 'tmm-placeholder' },
         h('h2', { className: 'tmm-placeholder-title' }, tab.title),
         h('p', { className: 'tmm-placeholder-note' }, note),
+        saveMessage === '' ? null : h('span', {
+          className: 'tmm-config-message is-error', role: 'alert',
+        }, saveMessage),
       ),
     )
   }
@@ -471,7 +477,7 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
     toolbar,
     h('div', { className: 'tmm-config-note' },
       `共 ${data.keyCount} 键；${EDITABLE_CONFIG_KEYS.length} 个安全键可编辑，其余只读。`,
-      ' repo / autoInject 等写后需要 invalidate 的键保持只读。',
+      ' repo / autoInject 等运行设置保持只读。',
     ),
     h('section', { className: 'tmm-config-card', 'aria-labelledby': 'tmm-config-editable-title' },
       h('h3', { className: 'tmm-config-title', id: 'tmm-config-editable-title' },
@@ -578,7 +584,7 @@ export function createConfigTab(ctx: TabContext): TabRegistration {
       ['path', { d: 'M19.4 15a1.6 1.6 0 0 0 .3 1.7l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.7-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.6 1.6 0 0 0-1-1.4 1.6 1.6 0 0 0-1.7.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.7 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.6 1.6 0 0 0 1.4-1 1.6 1.6 0 0 0-.3-1.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.7.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.6 1.6 0 0 0 1 1.4 1.6 1.6 0 0 0 1.7-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.7v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.6 1.6 0 0 0-1.4 1z' }],
     ]),
     title: '面板配置',
-    note: 'CONFIG_KEYS 全键默认值、当前值与类型；安全白名单经宿主 settings wire 写回，其余只读。',
+    note: '全部配置键的默认值、当前值与类型；安全白名单经宿主设置服务写回，其余只读。',
     endpoint: 'config',
     render: props => createConfigTabBody(ctx as ConfigTabContext, props),
   }

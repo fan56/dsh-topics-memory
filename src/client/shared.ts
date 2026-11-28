@@ -54,8 +54,6 @@ export interface PanelClientContext {
   slots: SlotsService
   connection: PanelConnection
   effect(effect: () => (() => void) | void, name?: string): unknown
-  /** Present only after the optional settings service is available. */
-  configForms?: ConfigFormsService
   /** Cordis dynamic dependency seam; the panel stays mounted while configForms is absent. */
   inject?(
     deps: readonly string[],

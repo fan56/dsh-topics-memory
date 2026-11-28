@@ -44,9 +44,9 @@ export interface GraphLayout {
   nodes: GraphLayoutNode[]
 }
 
-export const GRAPH_WIDTH = 960
-export const GRAPH_HEIGHT = 560
-export const MAX_LAYOUT_ITERATIONS = 50
+const GRAPH_WIDTH = 960
+const GRAPH_HEIGHT = 560
+const MAX_LAYOUT_ITERATIONS = 50
 
 const STATUS_COLORS: Record<string, string> = {
   stable: '#54d68a',

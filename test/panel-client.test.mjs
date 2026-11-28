@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import vm from 'node:vm'
 import ts from 'typescript'
+import { Context, Service } from '@deepseek-ai/cordis'
 
 // The build splices these modules into the classic client artifact and removes
 // their intermediate JS files. Transpile the type-only sources in-memory so the
@@ -17,6 +18,23 @@ async function loadTabModule(name) {
     },
   }).outputText
   return import(`data:text/javascript;base64,${Buffer.from(emit).toString('base64')}`)
+}
+
+function loadClientPlugin() {
+  let registration
+  vm.runInNewContext(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), {
+    __ModuleLoader__: {
+      load(entry) { registration = entry },
+    },
+  })
+  class Component {
+    constructor(props) { this.props = props; this.state = { failed: false } }
+    render() { return this.props.children }
+  }
+  return registration.factory(() => ({
+    Component,
+    createElement(type, props, ...children) { return { type, props, children } },
+  }))
 }
 
 const { layoutGraph, normalizeGraphData, renderGraphSvgMarkup } = await loadTabModule('tab-graph')
@@ -134,21 +152,7 @@ test('panel client: rejected config mutation names the submitted keys', async ()
 })
 
 test('panel client: missing configForms does not block panel apply', () => {
-  let registration
-  const sandbox = {
-    __ModuleLoader__: {
-      load(entry) { registration = entry },
-    },
-  }
-  vm.runInNewContext(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), sandbox)
-  class MockComponent {
-    constructor(props) { this.props = props; this.state = { failed: false } }
-    render() { return this.props.children }
-  }
-  const plugin = registration.factory(() => ({
-    Component: MockComponent,
-    createElement() { return {} },
-  }))
+  const plugin = loadClientPlugin()
   assert.deepEqual(Array.from(plugin.inject), ['slots', 'connection'])
   const slots = []
   plugin.apply({
@@ -160,6 +164,50 @@ test('panel client: missing configForms does not block panel apply', () => {
     effect() {},
   })
   assert.deepEqual(slots, ['main', 'sidebar.panellist'])
+})
+
+class MockSlots extends Service {
+  constructor(ctx) { super(ctx, 'slots') }
+  inject() {}
+  register() { return () => {} }
+}
+
+class MockConnection extends Service {
+  constructor(ctx) { super(ctx, 'connection') }
+}
+
+class MockConfigForms extends Service {
+  constructor(ctx) { super(ctx, 'configForms') }
+  get() { return { mutate: async () => true } }
+}
+
+async function assertPanelFiberActive(withConfigForms) {
+  const ctx = new Context()
+  const serviceFibers = [ctx.plugin(MockSlots), ctx.plugin(MockConnection)]
+  if (withConfigForms) serviceFibers.push(ctx.plugin(MockConfigForms))
+  await Promise.all(serviceFibers)
+
+  const plugin = loadClientPlugin()
+  const panelFiber = ctx.plugin(plugin)
+  let applyError
+  try {
+    try { await panelFiber } catch (error) { applyError = error }
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(applyError, undefined, applyError?.message ?? 'panel apply failed')
+    assert.equal(panelFiber.state, 2, `panel fiber state = ${panelFiber.state}`)
+    assert.deepEqual(Array.from(plugin.inject), ['slots', 'connection'])
+  } finally {
+    await panelFiber.dispose()
+    await Promise.all(serviceFibers.map(fiber => fiber.dispose()))
+  }
+}
+
+test('panel client: real cordis keeps panel ACTIVE when configForms is present', async () => {
+  await assertPanelFiberActive(true)
+})
+
+test('panel client: real cordis keeps panel ACTIVE when configForms is absent', async () => {
+  await assertPanelFiberActive(false)
 })
 
 test('panel client: bundled artifact passes node --check and carries no module syntax', () => {

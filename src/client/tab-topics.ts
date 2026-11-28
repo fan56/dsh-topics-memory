@@ -368,6 +368,7 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
 
   async function refresh(): Promise<void> {
     const seq = ++requestSeq.current
+    locatedRef.current = false
     setState({ status: 'loading' })
     detailsRef.current = new Map()
     setDetails(new Map())

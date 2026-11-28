@@ -345,7 +345,7 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
         h('span', { className: 'pl-ev-d' }, plDetail(ev.detail)),
       )),
       h('div', { className: 'pl-card-note' },
-        `数据源 ${ctx.panelApiPrefix}/${tab.endpoint} · 进入页签或手动刷新，不自动轮询`,
+        `数据来自面板服务 · 进入页签或手动刷新，不自动轮询`,
       ),
     ),
   ))
