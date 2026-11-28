@@ -65,8 +65,8 @@ void (function topicsMemoryPanel() {
   /** Panel id: the `main` keyed slot AND the `sidebar.panellist` entry id — the pair host `selectPanel` requires. */
   const PANEL_ID = 'topics-memory'
 
-  /** Sidebar label (the prototype's nav item text). */
-  const PANEL_LABEL = 'topics-memory'
+  /** Sidebar label: the user-approved Chinese name; id stays 'topics-memory' (the host selectPanel key pair). */
+  const PANEL_LABEL = '主题记忆'
 
   /** Nav order: after the first-party pages (ui-schedule 10) and the registry precedents (50/60). */
   const PANEL_ORDER = 70
