@@ -325,8 +325,9 @@ void (function topicsMemoryPanel() {
           doc.head.append(style)
           return () => { style.remove() }
         }, 'topics-memory: panel style')
-        // Follow the host theme: resample surface colors when the host flips
-        // its theme class, so the panel is never a dark island on a light page.
+        // Follow the host theme: resample when the host flips its theme class
+        // AND when the panel mounts (the effect runs before any panel exists).
+        // childList+subtree fires on every render, so the resample is rAF-coalesced.
         ctx.effect(() => {
           const doc = (globalThis as { document?: PanelDocument }).document
           if (doc === undefined) return
@@ -335,9 +336,17 @@ void (function topicsMemoryPanel() {
           applyHostTheme()
           const observerCtor = view.MutationObserver
           if (typeof observerCtor !== 'function') return
-          const observer = new observerCtor(applyHostTheme)
+          let scheduled = false
+          const schedule = (): void => {
+            if (scheduled) return
+            scheduled = true
+            const raf = view.requestAnimationFrame
+            if (typeof raf === 'function') raf.call(view, () => { scheduled = false; applyHostTheme() })
+            else { scheduled = false; applyHostTheme() }
+          }
+          const observer = new observerCtor(schedule)
           observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['class'] })
-          observer.observe(doc.body, { attributes: true, attributeFilter: ['class'] })
+          observer.observe(doc.body, { attributes: true, attributeFilter: ['class'], childList: true, subtree: true })
           return () => { observer.disconnect() }
         }, 'topics-memory: host theme sync')
         // `slots.inject` rather than a bare `register`: the slot owners

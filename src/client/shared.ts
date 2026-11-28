@@ -69,8 +69,9 @@ export interface PanelDocument {
   documentElement: unknown
   defaultView?: {
     getComputedStyle(element: unknown): { backgroundColor: string; color: string }
+    requestAnimationFrame?(callback: () => void): number
     MutationObserver?: new (callback: () => void) => {
-      observe(target: unknown, options: { attributes: boolean; attributeFilter: string[] }): void
+      observe(target: unknown, options: { attributes?: boolean; attributeFilter?: string[]; childList?: boolean; subtree?: boolean }): void
       disconnect(): void
     }
   }
