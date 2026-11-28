@@ -203,7 +203,6 @@ export function registerPanelRpc(ctx: Context, data: PanelRpcData): void {
       })
       return {
         keyCount: CONFIG_KEYS.length,
-        values: current,
         defaults: CONFIG_DEFAULTS,
         keys,
       }
@@ -227,13 +226,14 @@ export function registerPanelRpc(ctx: Context, data: PanelRpcData): void {
         } catch {
           return Response.json({ error: 'invalid_json' }, { status: 400 })
         }
-        const { clientRequestSchema } = await import('@deepseek-ai/dsh-client-connection')
-        const envelope = clientRequestSchema.safeParse(raw)
-        if (!envelope.success || envelope.data.method !== method) {
-          return Response.json({ error: 'invalid_rpc_envelope' }, { status: 400 })
-        }
-        const rpcId = envelope.data.rpcId
+        let rpcId = isRecord(raw) && typeof raw.rpcId === 'string' ? raw.rpcId : undefined
         try {
+          const { clientRequestSchema } = await import('@deepseek-ai/dsh-client-connection')
+          const envelope = clientRequestSchema.safeParse(raw)
+          if (!envelope.success || envelope.data.method !== method) {
+            return Response.json({ error: 'invalid_rpc_envelope' }, { status: 400 })
+          }
+          rpcId = envelope.data.rpcId
           request.signal.throwIfAborted()
           const value = await handlers[endpoint](envelope.data.payload)
           return Response.json({ type: 'server-response', rpcId, result: { ok: true, value } })

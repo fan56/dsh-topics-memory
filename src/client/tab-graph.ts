@@ -30,7 +30,7 @@ export interface GraphEdge {
 export interface GraphData {
   nodes: GraphNode[]
   edges: GraphEdge[]
-  conclusions: Record<string, string>
+  conclusions: Map<string, string>
 }
 
 export interface GraphPoint {
@@ -85,10 +85,10 @@ export function normalizeGraphData(value: unknown): GraphData | undefined {
     if ((row.via !== 'depends' && row.via !== 'link') || !ids.has(row.from) || !ids.has(row.to)) continue
     edges.push({ from: row.from, to: row.to, via: row.via })
   }
-  const conclusions: Record<string, string> = {}
+  const conclusions = new Map<string, string>()
   if (isRecord(value.conclusions)) {
     for (const [id, conclusion] of Object.entries(value.conclusions)) {
-      if (typeof conclusion === 'string') conclusions[id] = conclusion
+      if (typeof conclusion === 'string') conclusions.set(id, conclusion)
     }
   }
   return { nodes, edges, conclusions }
@@ -200,7 +200,7 @@ export function renderGraphSvgMarkup(
   query = '',
   selectedId: string | null = null,
   hotId: string | null = null,
-  positions: Readonly<Record<string, GraphPoint>> = {},
+  positions: ReadonlyMap<string, GraphPoint> = new Map(),
 ): string {
   const byId = new Map(layout.nodes.map(node => [node.id, node]))
   const matching = new Set(graph.nodes.filter(node => nodeMatches(node, query)).map(node => node.id))
@@ -225,8 +225,8 @@ export function renderGraphSvgMarkup(
     const from = byId.get(edge.from)
     const to = byId.get(edge.to)
     if (from === undefined || to === undefined) continue
-    const a = positions[edge.from] ?? from
-    const b = positions[edge.to] ?? to
+    const a = positions.get(edge.from) ?? from
+    const b = positions.get(edge.to) ?? to
     const dim = query !== '' && !matching.has(edge.from) && !matching.has(edge.to)
     const hot = focusId !== null && (edge.from === focusId || edge.to === focusId)
     const classes = ['tmm-graph-edge', `tmm-graph-edge-${edge.via}`]
@@ -238,7 +238,7 @@ export function renderGraphSvgMarkup(
   }
   lines.push('</g>', '<g class="tmm-graph-nodes">')
   for (const node of layout.nodes) {
-    const point = positions[node.id] ?? node
+    const point = positions.get(node.id) ?? node
     const radius = nodeRadius(node)
     const title = node.title.length > 18 ? `${node.title.slice(0, 17)}…` : node.title
     const dim = !matching.has(node.id)
@@ -385,12 +385,12 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
   const tab = props.tab
   const [state, setState] = React.useState<TabLoadState>({ status: 'loading' })
   const [query, setQuery] = React.useState('')
-  const [positions, setPositions] = React.useState<Record<string, GraphPoint>>({})
+  const [positions, setPositions] = React.useState<ReadonlyMap<string, GraphPoint>>(new Map())
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [hover, setHover] = React.useState<HoverState | null>(null)
   const mounted = React.useRef(true)
   const requestSeq = React.useRef(0)
-  const positionsRef = React.useRef<Record<string, GraphPoint>>({})
+  const positionsRef = React.useRef<ReadonlyMap<string, GraphPoint>>(new Map())
   const dragRef = React.useRef<DragState | null>(null)
   const suppressClickRef = React.useRef<string | null>(null)
   const layoutCache = React.useRef<{ graph: GraphData; layout: GraphLayout } | null>(null)
@@ -401,8 +401,8 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
     setSelectedId(null)
     setHover(null)
     dragRef.current = null
-    positionsRef.current = {}
-    setPositions({})
+    positionsRef.current = new Map()
+    setPositions(new Map())
     try {
       const value = await ctx.fetchPanelData(props.connection, tab.endpoint)
       const data = normalizeGraphData(value)
@@ -461,7 +461,7 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
       event.preventDefault()
       if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 3) drag.moved = true
       const point = clientToGraphPoint(svg, event.clientX, event.clientY)
-      const next = { ...positionsRef.current, [drag.id]: point }
+      const next = new Map(positionsRef.current).set(drag.id, point)
       positionsRef.current = next
       setPositions(next)
       return
@@ -555,8 +555,8 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
               },
               h('div', { className: 'tmm-graph-tooltip-title' }, hovered.title),
               h('div', { className: 'tmm-graph-tooltip-meta' }, `${hovered.id} · ${hovered.status}`),
-              conclusionExcerpt(readyGraph.conclusions[hovered.id] ?? '') !== ''
-                ? h('div', { className: 'tmm-graph-tooltip-text' }, conclusionExcerpt(readyGraph.conclusions[hovered.id] ?? ''))
+              conclusionExcerpt(readyGraph.conclusions.get(hovered.id) ?? '') !== ''
+                ? h('div', { className: 'tmm-graph-tooltip-text' }, conclusionExcerpt(readyGraph.conclusions.get(hovered.id) ?? ''))
                 : null,
               )
               : null,
@@ -571,13 +571,13 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
               ? h('div', { className: 'tmm-graph-summary-text' }, '点击图中任一节点查看结论与状态。')
               : h('div', null,
                 h('div', { className: 'tmm-graph-summary-tags' },
-                  ...selected.tags.map(tag => h('span', { key: tag, className: 'tmm-graph-summary-tag' }, `#${tag}`)),
+                  ...selected.tags.map((tag, index) => h('span', { key: `${tag}-${index}`, className: 'tmm-graph-summary-tag' }, `#${tag}`)),
                 ),
                 h('div', { className: 'tmm-graph-summary-status' },
                   h('i', { className: 'tmm-graph-legend-dot', style: { background: STATUS_COLORS[selected.status] ?? '#4f8cff' } }),
                   `状态：${selected.status}`,
                 ),
-                h('div', { className: 'tmm-graph-summary-text' }, conclusionExcerpt(readyGraph.conclusions[selected.id] ?? '') || '该 Topic 暂无结论。'),
+                h('div', { className: 'tmm-graph-summary-text' }, conclusionExcerpt(readyGraph.conclusions.get(selected.id) ?? '') || '该 Topic 暂无结论。'),
                 h('div', { className: 'tmm-graph-summary-slug' }, selected.id),
                 h('button', {
                   type: 'button', className: 'tmm-graph-jump',

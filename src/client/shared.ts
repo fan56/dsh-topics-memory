@@ -29,10 +29,12 @@ export interface ModuleLoader {
   load(entry: { id: string; factory: (require: (specifier: string) => unknown) => unknown }): void
 }
 
+export type ReactElementType = string | ((props: never) => unknown) | (new (props: never) => unknown)
+
 /** Minimal React surface this bundle uses, through the runtime `require('react')`. */
 export interface ReactApi {
   createElement(
-    type: string | ((props: never) => unknown),
+    type: ReactElementType,
     props?: Record<string, unknown> | null,
     ...children: unknown[]
   ): unknown
@@ -47,13 +49,18 @@ export interface SlotsService {
   inject(slotName: string, factory: () => unknown): unknown
 }
 
-/** Browser services this bundle's apply needs (the bundle face exports `inject: ['slots', 'connection', 'configForms']`). */
+/** Browser services this bundle's apply needs (`configForms` is bound lazily when available). */
 export interface PanelClientContext {
   slots: SlotsService
   connection: PanelConnection
   effect(effect: () => (() => void) | void, name?: string): unknown
-  /** Host settings transport; the shell binds it onto TabContext for the config tab. */
-  configForms: ConfigFormsService
+  /** Present only after the optional settings service is available. */
+  configForms?: ConfigFormsService
+  /** Cordis dynamic dependency seam; the panel stays mounted while configForms is absent. */
+  inject?(
+    deps: readonly string[],
+    callback: (ctx: PanelClientContext & { configForms: ConfigFormsService }) => void,
+  ): unknown
 }
 
 /** The DOM slice the scoped-stylesheet injection uses, read off `globalThis` (tsconfig has no DOM lib). */
@@ -74,8 +81,15 @@ export interface TabLoadState {
  * `ConfigForm` (dsh-client-ui-settings). The config tab writes its whitelisted
  * keys through it when present; absence falls back to the raw settings wire.
  */
+/** One scalar settings operation accepted by the host ConfigForm controller. */
+export type ConfigSettingOp =
+  | { op: 'set'; path: readonly string[]; value: string | number | boolean }
+  | { op: 'unset'; path: readonly string[] }
+
 export interface ConfigFormLike {
   set(field: string, value: unknown): Promise<boolean>
+  /** One queued, revision-fenced namespace mutation (host config-form.ts:129). */
+  mutate(ops: readonly ConfigSettingOp[], expectedRevision?: number): Promise<boolean>
 }
 
 /** Host settings transport service (`configForms`, injected by the shell's apply). */

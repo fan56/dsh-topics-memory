@@ -138,7 +138,7 @@ function renderStats(ctx: TabContext, data: unknown): unknown {
   const pointerTotal = bands.reduce((sum, row) => sum + countOf(row, 'pointers'), 0)
 
   return ctx.h('div', { style: { maxWidth: 960, display: 'flex', flexDirection: 'column', gap: 16 } },
-    hint(ctx, '指标名与 T1 源码一致：aggregateStats（ilog.ts:120-169）→ hitRate / zeroHitRounds / topTopics / nearMissHistogram / avgBudgetUtilization；aggregateOpenPanel（ilog.ts:412-508）→ openRate / bands / zeroOpen。数值取自本机真实 injections.jsonl + opens.jsonl。'),
+    hint(ctx, '指标取自本机注入与打开记录；命中率、预算占用和 near-miss 分布用于调参。'),
 
     ctx.h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 12 } },
       statCard(ctx, '检索命中率', 'hitRate', pct(num(s.hitRate))),
@@ -186,7 +186,7 @@ function renderStats(ctx: TabContext, data: unknown): unknown {
                 style: { flex: 1, textAlign: 'center', fontSize: 9, color: C.faint, fontFamily: MONO },
               }, str(row.bucket).split('–')[0]?.replace(/^0/, '') ?? '')),
             ),
-            hint(ctx, '黄色 = match-threshold(0.3) 下方分桶；密集且 hitRate < 0.5 时 tuningHint 建议降阈值（commands.ts:369-378）。'),
+            hint(ctx, '黄色表示低于匹配阈值的分桶；命中率偏低时可考虑降低阈值。'),
           ),
       ),
     ),
@@ -239,7 +239,7 @@ function renderStats(ctx: TabContext, data: unknown): unknown {
               ctx.h('span', { title: str(row.slug), style: { fontFamily: MONO, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, str(row.slug)),
               ctx.h('span', { style: { marginLeft: 'auto', color: C.faint, fontFamily: MONO, fontSize: 11 } }, `注入 ${countOf(row, 'injections')} 次 / 打开 0`),
             ))),
-          hint(ctx, `共 ${countOf(op, 'zeroOpenTotal')} 条零打开（30 天窗 ≥5 次渲染注入且全史 0 打开）；zeroOpenDecay=false 时不降权，开启后打开权重 ×3（ilog.ts:200）参与排序。`),
+          hint(ctx, `共 ${countOf(op, 'zeroOpenTotal')} 条零打开（30 天窗内多次注入且从未打开）；关闭零打开降权时不调整，开启后提高打开权重。`),
         ),
       ),
     ),

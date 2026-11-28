@@ -9,7 +9,7 @@
  * artifact remains a classic script.
  */
 
-import type { PanelConnection, TabContext, TabLoadState, TabRegistration } from './shared.ts'
+import type { ConfigSettingOp, PanelConnection, TabContext, TabLoadState, TabRegistration } from './shared.ts'
 
 const SETTINGS_NAMESPACE = 'dsh-topics-memory'
 
@@ -85,13 +85,7 @@ interface ConfigChange {
   type: EditableConfigSpec['kind']
 }
 
-interface ConfigFormLike {
-  set(field: string, value: unknown): Promise<boolean>
-}
-
-interface ConfigTabContext extends TabContext {
-  configForms?: { get(entryId: string): ConfigFormLike }
-}
+type ConfigTabContext = TabContext
 
 function isConfigRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -233,10 +227,9 @@ async function settingsRevision(connection: PanelConnection): Promise<number> {
 }
 
 /**
- * Write one key at a time through the host settings wire. Newer shells pass
- * `ctx.configForms`; the current T6 shell does not, so the fallback mirrors
- * that controller's describe → revision-fenced mutate sequence without
- * importing any host runtime module.
+ * Write all changed keys in one host mutation. ConfigFormController.mutate
+ * queues a single revision-fenced request; the raw settings-wire fallback
+ * mirrors that describe → mutate sequence without importing host runtime code.
  */
 export async function writeConfigChanges(
   ctx: ConfigTabContext,
@@ -246,26 +239,29 @@ export async function writeConfigChanges(
   for (const change of changes) assertSafeChange(change)
   if (changes.length === 0) return
 
+  const ops: ConfigSettingOp[] = changes.map(change => ({
+    op: 'set',
+    path: [change.key],
+    value: change.value,
+  }))
   const configForms = ctx.configForms
   if (configForms !== undefined && typeof configForms.get === 'function') {
     const form = configForms.get(SETTINGS_NAMESPACE)
-    for (const change of changes) {
-      if (!await form.set(change.key, change.value)) throw new Error(`宿主拒绝写入 ${configDisplayKey(change.key)}`)
+    if (typeof form.mutate === 'function') {
+      if (!await form.mutate(ops)) {
+        throw new Error(`宿主拒绝写入：${changes.map(change => configDisplayKey(change.key)).join('、')}`)
+      }
+      return
     }
-    return
   }
 
-  let revision = await settingsRevision(connection)
-  for (const change of changes) {
-    const ops = [{ op: 'set' as const, path: [change.key], value: change.value }]
-    const result = await connection.rpc.call('/api', 'settings/mutate', {
-      args: [SETTINGS_NAMESPACE, ops, revision],
-    })
-    if (!result.ok) throw new Error(result.error.message)
-    if (!isConfigRecord(result.value) || typeof result.value.revision !== 'number' || !Number.isFinite(result.value.revision)) {
-      throw new Error('settings/mutate 响应缺少 revision')
-    }
-    revision = result.value.revision
+  const revision = await settingsRevision(connection)
+  const result = await connection.rpc.call('/api', 'settings/mutate', {
+    args: [SETTINGS_NAMESPACE, ops, revision],
+  })
+  if (!result.ok) throw new Error(result.error.message)
+  if (!isConfigRecord(result.value) || typeof result.value.revision !== 'number' || !Number.isFinite(result.value.revision)) {
+    throw new Error('settings/mutate 响应缺少 revision')
   }
 }
 
@@ -424,8 +420,12 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
       setSaveMessage(`已写入 ${changes.length} 项：${changes.map(change => configDisplayKey(change.key)).join('、')}`)
     } catch (error) {
       if (mounted.current) {
+        const submittedKeys = changes.map(change => configDisplayKey(change.key)).join('、')
+        const failure = `${configErrorMessage(error)}；本次提交键：${submittedKeys}`
         setSaveStatus('error')
-        setSaveMessage(configErrorMessage(error))
+        setSaveMessage(`${failure}；正在刷新核对…`)
+        await refresh()
+        if (mounted.current) setSaveMessage(`${failure}；已刷新核对`)
       }
     } finally {
       saving.current = false
@@ -454,7 +454,6 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
       h('div', { className: 'tmm-placeholder' },
         h('h2', { className: 'tmm-placeholder-title' }, tab.title),
         h('p', { className: 'tmm-placeholder-note' }, note),
-        h('code', { className: 'tmm-placeholder-seam' }, `${ctx.panelApiPrefix}/${tab.endpoint}`),
       ),
     )
   }

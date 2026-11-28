@@ -226,7 +226,6 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
         h('h2', { className: 'tmm-placeholder-title' }, tab.title),
         h('p', { className: 'tmm-placeholder-note' }, state.status === 'error' ? (state.error ?? '加载失败') : '正在从 host 读取真实数据…'),
         h('p', { className: 'tmm-placeholder-note' }, tab.note),
-        h('code', { className: 'tmm-placeholder-seam' }, `${ctx.panelApiPrefix}/${tab.endpoint}`),
       ),
     )
     return h('div', { className: 'tmm-pipeline' }, ...body)
@@ -323,8 +322,7 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
     h('div', { className: 'pl-card' },
       h('h3', { className: 'pl-card-title' },
         ctx.strokeIcon(13, [['path', { d: 'M4 4h16v16H4zM4 9h16M9 9v11' }]]),
-        '事件台账 ', h('span', null, `${kinds.length} 种 kind`),
-        h('code', null, 'pipeline-events.ts'),
+        '事件台账 ', h('span', null, `${kinds.length} 种事件`),
       ),
       ...kinds.map((kind) => h('div', { className: 'pl-kind', key: kind },
         h('code', null, kind),
@@ -333,7 +331,7 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
         h('span', { className: 'pl-kind-n' }, counts[kind] ?? 0),
       )),
       h('div', { className: 'pl-card-note' },
-        `台账共 ${data.total ?? 0} 条 · 字段白名单 {at, kind, detail≤16 项} · 512KB 自动压实留最新 1/4 · 最近时间取自尾部 ${events.length} 条，「—」= 尾部未见该 kind`,
+        `台账共 ${data.total ?? 0} 条 · 最近展示 ${events.length} 条，「—」表示近期未出现该事件`,
       ),
     ),
     h('div', { className: 'pl-card' },
@@ -347,7 +345,7 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
         h('span', { className: 'pl-ev-d' }, plDetail(ev.detail)),
       )),
       h('div', { className: 'pl-card-note' },
-        `tail meta/pipeline-events.jsonl（恒开台账）· 数据源 ${ctx.panelApiPrefix}/${tab.endpoint} · 不自动轮询`,
+        `数据源 ${ctx.panelApiPrefix}/${tab.endpoint} · 进入页签或手动刷新，不自动轮询`,
       ),
     ),
   ))

@@ -51,7 +51,7 @@ interface BacklinkLike {
 
 interface TopicsListLike {
   topics: TopicMetaLike[]
-  backlinks: Record<string, BacklinkLike[]>
+  backlinks: Map<string, BacklinkLike[]>
 }
 
 interface TopicDetailLike {
@@ -108,7 +108,7 @@ function topicsListOf(payload: unknown): TopicsListLike {
       generatedAt: typeof item.generatedAt === 'string' ? item.generatedAt : '',
     })
   }
-  const backlinks: Record<string, BacklinkLike[]> = {}
+  const backlinks = new Map<string, BacklinkLike[]>()
   const rawBacklinks = isRecord(rec.backlinks) ? rec.backlinks : {}
   for (const [key, list] of Object.entries(rawBacklinks)) {
     if (!Array.isArray(list)) continue
@@ -118,7 +118,7 @@ function topicsListOf(payload: unknown): TopicsListLike {
       if (typeof item.slug !== 'string' || item.slug === '') continue
       entries.push({ slug: item.slug, ...(typeof item.via === 'string' ? { via: item.via } : {}) })
     }
-    backlinks[key] = entries
+    backlinks.set(key, entries)
   }
   return { topics, backlinks }
 }
@@ -255,7 +255,7 @@ function reflist(ctx: TabContext, entries: string[], emptyLabel: string): unknow
   if (entries.length === 0) {
     return h('div', { className: 'tmm-reflist' }, h('span', { className: 'tmm-none' }, emptyLabel))
   }
-  return h('div', { className: 'tmm-reflist' }, ...entries.map(entry => h('span', { key: entry }, entry)))
+  return h('div', { className: 'tmm-reflist' }, ...entries.map((entry, index) => h('span', { key: `${entry}-${index}` }, entry)))
 }
 
 /** One detail section: uppercase small title + content. */
@@ -357,17 +357,22 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
   const [state, setState] = React.useState<TabLoadState>({ status: 'loading' })
   const mounted = React.useRef(true)
   const requestSeq = React.useRef(0)
-  /** Expanded rows (per-slug detail states cached across refreshes). */
+  /** Expanded rows and their per-slug detail cache. */
   const [openSlugs, setOpenSlugs] = React.useState<ReadonlySet<string>>(new Set())
-  const [details, setDetails] = React.useState<Record<string, TopicDetailState>>({})
+  const [details, setDetails] = React.useState<ReadonlyMap<string, TopicDetailState>>(new Map())
   /** Value-setter contract (shared.ts): the ref mirrors the latest detail state so concurrent per-slug fetches never write from a stale closure. */
-  const detailsRef = React.useRef<Record<string, TopicDetailState>>({})
+  const detailsRef = React.useRef<ReadonlyMap<string, TopicDetailState>>(new Map())
   /** Collapsed groups — groups default expanded (默认展开). */
   const [closedGroups, setClosedGroups] = React.useState<ReadonlySet<string>>(new Set())
+  const [locateError, setLocateError] = React.useState<string | null>(null)
 
   async function refresh(): Promise<void> {
     const seq = ++requestSeq.current
     setState({ status: 'loading' })
+    detailsRef.current = new Map()
+    setDetails(new Map())
+    setOpenSlugs(new Set())
+    setLocateError(null)
     try {
       const data = await ctx.fetchPanelData(props.connection, tab.endpoint)
       if (mounted.current && seq === requestSeq.current) setState({ status: 'ready', data })
@@ -380,27 +385,24 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
 
   /** Lazy per-slug detail fetch; cached, retried after an error. */
   async function ensureDetail(slug: string): Promise<void> {
-    const cached = detailsRef.current[slug]
+    const cached = detailsRef.current.get(slug)
     if (cached !== undefined && cached.status !== 'error') return
-    const loading = { ...detailsRef.current, [slug]: { status: 'loading' as const } }
+    const loading = new Map(detailsRef.current).set(slug, { status: 'loading' as const })
     detailsRef.current = loading
     setDetails(loading)
     try {
       const data = await ctx.fetchPanelData(props.connection, tab.endpoint, { slug })
       if (mounted.current) {
-        const next = { ...detailsRef.current, [slug]: { status: 'ready' as const, value: topicDetailOf(data) } }
+        const next = new Map(detailsRef.current).set(slug, { status: 'ready' as const, value: topicDetailOf(data) })
         detailsRef.current = next
         setDetails(next)
       }
     } catch (error) {
       if (mounted.current) {
-        const next = {
-          ...detailsRef.current,
-          [slug]: {
-            status: 'error' as const,
-            error: error instanceof Error ? error.message : String(error),
-          },
-        }
+        const next = new Map(detailsRef.current).set(slug, {
+          status: 'error' as const,
+          error: error instanceof Error ? error.message : String(error),
+        })
         detailsRef.current = next
         setDetails(next)
       }
@@ -440,7 +442,13 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
   const locatedRef = React.useRef(false)
   React.useEffect(() => {
     if (state.status !== 'ready' || locateSlug === undefined || locatedRef.current) return
+    const list = topicsListOf(state.data)
+    if (!list.topics.some(topic => topic.slug === locateSlug)) {
+      setLocateError(`未找到主题：${locateSlug}`)
+      return
+    }
     locatedRef.current = true
+    setLocateError(null)
     const nextOpen = new Set(openSlugs)
     nextOpen.add(locateSlug)
     setOpenSlugs(nextOpen)
@@ -455,7 +463,7 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
         break
       }
     }
-  }, [state.status])
+  }, [state.status, locateSlug])
 
   const statusText = state.status === 'loading'
     ? '加载中…'
@@ -474,16 +482,16 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
   const rows: unknown[] = []
   if (list !== undefined && groupOpen) {
     for (const meta of list.topics) {
-      rows.push(renderTopicRow(ctx, meta, list.backlinks[meta.slug]?.length ?? 0, openSlugs.has(meta.slug), toggleRow))
+      rows.push(renderTopicRow(ctx, meta, list.backlinks.get(meta.slug)?.length ?? 0, openSlugs.has(meta.slug), toggleRow))
       if (openSlugs.has(meta.slug)) {
-        const detail = details[meta.slug] ?? { status: 'loading' as const }
+        const detail = details.get(meta.slug) ?? { status: 'loading' as const }
         rows.push(renderTopicDetail(ctx, detail))
       }
     }
   }
 
   const topicCount = list?.topics.length ?? 0
-  const backlinkCount = list === undefined ? 0 : Object.keys(list.backlinks).length
+  const backlinkCount = list === undefined ? 0 : list.backlinks.size
 
   return h('div', null,
     h('style', null, TOPICS_CSS),
@@ -501,9 +509,15 @@ function createTopicsTabBody(ctx: TabContext, props: { tab: TabRegistration; con
           h('h2', { className: 'tmm-placeholder-title' }, tab.title),
           h('p', { className: 'tmm-placeholder-note' }, note ?? '正在从 host 读取真实数据…'),
           h('p', { className: 'tmm-placeholder-note' }, tab.note),
-          h('code', { className: 'tmm-placeholder-seam' }, `${ctx.panelApiPrefix}/${tab.endpoint}`),
         )
       : h('div', { className: 'tmm-topics-wrap' },
+          locateError === null ? null : h('div', { className: 'tmm-detail-note' },
+            locateError,
+            h('button', {
+              type: 'button', className: 'tmm-refresh',
+              onClick: () => { locatedRef.current = false; setLocateError(null); void refresh() },
+            }, '刷新并重试'),
+          ),
           h('div', { className: 'tmm-ws-group' },
             h('button', {
               type: 'button',

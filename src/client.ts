@@ -84,6 +84,28 @@ void (function topicsMemoryPanel() {
       const React = require('react') as ReactApi
       const h = React.createElement
 
+      /** Keep one malformed tab from blanking the entire panel. */
+      const ReactComponent = (React as unknown as {
+        Component: new (props: { children?: unknown }) => {
+          props: { children?: unknown }
+          state: { failed: boolean }
+          render(): unknown
+        }
+      }).Component
+      class TabErrorBoundary extends ReactComponent {
+        state = { failed: false }
+        static getDerivedStateFromError(): { failed: boolean } {
+          return { failed: true }
+        }
+        componentDidCatch(): void {}
+        render(): unknown {
+          return this.state.failed
+            ? h('div', { className: 'tmm-placeholder' },
+                h('p', { className: 'tmm-placeholder-note' }, '该页签渲染失败，请刷新面板重试。'))
+            : this.props.children
+        }
+      }
+
       /* __TMM_TAB_MODULES__ */
 
       /** Authenticated Connection Fetch wrapper shared by all five tabs. */
@@ -213,8 +235,6 @@ void (function topicsMemoryPanel() {
         return h('div', { className: 'tmm-panel' },
           h('header', { className: 'tmm-topbar' },
             h('div', { className: 'tmm-title' }, h(PanelIcon, { size: 16 }), h('h1', { className: 'tmm-h1' }, PANEL_LABEL)),
-            h('span', { className: 'tmm-spacer' }),
-            h('span', { className: 'tmm-badge' }, '切片②数据面'),
           ),
           h('nav', { className: 'tmm-tabs', role: 'tablist', 'aria-label': 'topics-memory 面板页签' },
             ...TABS.map(tab => h('button', {
@@ -226,23 +246,25 @@ void (function topicsMemoryPanel() {
           ),
           h('div', { className: 'tmm-body' },
             ...TABS.filter(tab => tab.id === active).map(tab =>
-              h(tab.render, { key: tab.id, tab, connection: props.connection, params: activateParams })),
+              h(TabErrorBoundary, { key: tab.id },
+                h(tab.render, { key: tab.id, tab, connection: props.connection, params: activateParams }))),
           ),
         )
       }
 
-      /** Browser services this bundle's apply needs (`configForms` = the settings transport, T13). */
-      const inject = ['slots', 'connection', 'configForms']
+      /** Required browser services; configForms is bound lazily so older hosts keep the panel. */
+      const inject = ['slots', 'connection']
 
       /**
        * Register the navigation entry and the panel.
-       * @param ctx - browser services (`slots`/`configForms` guaranteed by the inject list).
+       * @param ctx - browser services (`slots`/`connection` guaranteed by the inject list).
        */
       function apply(ctx: PanelClientContext): void {
-        // Bind the host settings transport onto the shared tab context; the
-        // config tab's safe-write main path reads it at save time, and the
-        // raw settings-wire fallback stays in place for hosts without it.
+        // Bind the host settings transport when present. Keeping it out of the
+        // static inject list lets the raw settings-wire fallback serve hosts
+        // without ui-settings instead of blocking the whole panel.
         tabContext.configForms = ctx.configForms
+        ctx.inject?.(['configForms'], scope => { tabContext.configForms = scope.configForms })
         // Scoped stylesheet; removed with the plugin fiber (registry precedent).
         ctx.effect(() => {
           const doc = (globalThis as { document?: PanelDocument }).document
