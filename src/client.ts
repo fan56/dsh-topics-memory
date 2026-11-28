@@ -202,12 +202,16 @@ void (function topicsMemoryPanel() {
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
       }
 
-      function applyHostTheme(): void {
+      /** The style handle applyHostTheme writes the sampled tokens to. */
+      interface PanelThemeTarget {
+        style: { setProperty(key: string, value: string): void; removeProperty(key: string): void }
+      }
+
+      function applyHostTheme(panel: PanelThemeTarget): void {
         const doc = (globalThis as { document?: PanelDocument }).document
         if (doc === undefined) return
-        const panel = doc.querySelector?.('.tmm-panel')
         const view = doc.defaultView
-        if (panel === undefined || panel === null || view === undefined || view === null) return
+        if (view === undefined || view === null) return
         const style = panel.style
         const bodyStyle = view.getComputedStyle(doc.body)
         if (panelLuminance(bodyStyle.backgroundColor) < 0.5) {
@@ -217,7 +221,7 @@ void (function topicsMemoryPanel() {
         }
         let accent = '#4f8cff'
         const link = doc.querySelector?.('a')
-        if (link !== null) {
+        if (link !== null && link !== undefined) {
           const color = view.getComputedStyle(link).color
           if (panelLuminance(color) >= 0) accent = color
         }
@@ -268,6 +272,7 @@ void (function topicsMemoryPanel() {
         const [active, setActive] = React.useState(TABS[0]!.id)
         /** Deep-locate params for the tab mounted by activateTab; cleared on manual nav clicks. */
         const [activateParams, setActivateParams] = React.useState<TabActivateParams | undefined>(undefined)
+        const rootRef = React.useRef<PanelThemeTarget | null>(null)
         React.useEffect(() => {
           mountedPanelSwitch = (id, params) => {
             setActivateParams(params)
@@ -275,7 +280,22 @@ void (function topicsMemoryPanel() {
           }
           return () => { mountedPanelSwitch = null }
         }, [])
-        return h('div', { className: 'tmm-panel' },
+        // Host theme sync: sample on mount (the plugin-level effect runs before
+        // any panel exists), resample when the host flips its theme class.
+        React.useEffect(() => {
+          const el = rootRef.current
+          if (el === null) return
+          applyHostTheme(el)
+          const doc = (globalThis as { document?: PanelDocument }).document
+          const view = doc?.defaultView
+          const observerCtor = doc === undefined || view === undefined || view === null ? undefined : view.MutationObserver
+          if (doc === undefined || view === undefined || view === null || typeof observerCtor !== 'function') return
+          const observer = new observerCtor(() => { applyHostTheme(el) })
+          observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['class'] })
+          observer.observe(doc.body, { attributes: true, attributeFilter: ['class'] })
+          return () => { observer.disconnect() }
+        }, [])
+        return h('div', { className: 'tmm-panel', ref: rootRef },
           h('header', { className: 'tmm-topbar' },
             h('div', { className: 'tmm-title' }, h(PanelIcon, { size: 16 }), h('h1', { className: 'tmm-h1' }, PANEL_LABEL)),
           ),
@@ -325,30 +345,8 @@ void (function topicsMemoryPanel() {
           doc.head.append(style)
           return () => { style.remove() }
         }, 'topics-memory: panel style')
-        // Follow the host theme: resample when the host flips its theme class
-        // AND when the panel mounts (the effect runs before any panel exists).
-        // childList+subtree fires on every render, so the resample is rAF-coalesced.
-        ctx.effect(() => {
-          const doc = (globalThis as { document?: PanelDocument }).document
-          if (doc === undefined) return
-          const view = doc.defaultView
-          if (view === undefined || view === null) return
-          applyHostTheme()
-          const observerCtor = view.MutationObserver
-          if (typeof observerCtor !== 'function') return
-          let scheduled = false
-          const schedule = (): void => {
-            if (scheduled) return
-            scheduled = true
-            const raf = view.requestAnimationFrame
-            if (typeof raf === 'function') raf.call(view, () => { scheduled = false; applyHostTheme() })
-            else { scheduled = false; applyHostTheme() }
-          }
-          const observer = new observerCtor(schedule)
-          observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['class'] })
-          observer.observe(doc.body, { attributes: true, attributeFilter: ['class'], childList: true, subtree: true })
-          return () => { observer.disconnect() }
-        }, 'topics-memory: host theme sync')
+        // Host theme following lives in TopicsMemoryPanel's mount effect: it
+        // samples on mount and resamples on host theme-class flips.
         // `slots.inject` rather than a bare `register`: the slot owners
         // (ui-layout `main`, ui-sidebar `sidebar.panellist`) declare their
         // slots when they mount, which can follow this activation.
