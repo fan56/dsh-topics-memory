@@ -194,7 +194,7 @@ const PIPELINE_CSS = `
 .tmm-pipeline .pl-dot-bad{background:var(--pl-bad)}
 .tmm-pipeline .pl-dot-faint{background:var(--tmm-text-faint)}
 .tmm-pipeline .pl-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-@media (max-width:760px){.tmm-pipeline .pl-grid{grid-template-columns:1fr}}
+@media (max-width:760px){.tmm-pipeline .pl-grid{grid-template-columns:1fr}.tmm-pipeline .pl-grid .pl-card{margin-bottom:0}}
 .tmm-pipeline .pl-card{background:var(--tmm-bg-elev);border:1px solid var(--tmm-border);border-radius:var(--tmm-radius);padding:16px;margin-bottom:16px}
 .tmm-pipeline .pl-card-title{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--tmm-text);margin-bottom:10px}
 .tmm-pipeline .pl-card-title code{font-family:${MONO};font-size:10px;color:var(--tmm-text-faint)}
@@ -343,7 +343,7 @@ function createPipelineTabBody(ctx: TabContext, props: { tab: TabRegistration; c
   // A failed manual refresh must not swallow the reason: keep the last-good
   // snapshot and surface the error inline below the toolbar.
   if (state.status === 'error') {
-    body.push(h('div', { className: 'pl-refresh-error', role: 'alert' }, state.error ?? '刷新失败'))
+    body.push(h('div', { className: 'pl-refresh-error', role: 'alert' }, state.error || '刷新失败'))
   }
 
   const now = Date.now()

@@ -994,14 +994,17 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
   }
 
   /**
-   * Abandon the current press without selecting: release capture, keep the
-   * one-shot click suppress and drop the drag state. Used for pointercancel
-   * and for the off-canvas button-release recovery below.
+   * Abandon the current press without selecting: release capture, drop the
+   * drag state, and (by default) suppress the trailing click. The off-canvas
+   * button-release recovery passes false — the browser sends no click for a
+   * press released outside the element, so suppressing would only eat an
+   * unrelated later click (e.g. an assistive-tech activate).
    */
-  function cancelDrag(event: GraphPointerEvent): void {
+  function cancelDrag(event: GraphPointerEvent, suppressClick = true): void {
     const drag = dragRef.current
     if (drag === null || drag.pointerId !== event.pointerId) return
-    suppressClickRef.current = drag.id
+    if (suppressClick) suppressClickRef.current = drag.id
+    else if (suppressClickRef.current === drag.id) suppressClickRef.current = null
     try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch { /* capture may already be released */ }
     dragRef.current = null
   }
@@ -1063,7 +1066,10 @@ function createGraphTabBody(ctx: TabContext, props: { tab: TabRegistration; conn
       // Before capture arms, a pointerup outside the canvas never reaches us;
       // a buttonless cursor moving back in must not resume a sticky drag.
       if (typeof event.buttons === 'number' && (event.buttons & 1) === 0) {
-        cancelDrag(event)
+        // The browser sends no click for a press released elsewhere, so leave
+        // the one-shot suppress untouched — cancelling with suppress here
+        // would eat an unrelated later activate.
+        cancelDrag(event, false)
         return
       }
       if (!drag.moved && !hasCrossedGraphDragThreshold(drag, event.clientX, event.clientY)) return
