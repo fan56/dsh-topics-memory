@@ -53,6 +53,7 @@ import { CONFIG_KEYS, TopicsConfig, type TopicsConfigValue } from './config.ts'
 import type { AskServiceResolver, AskServiceShape, LlmDirectoryResolver, LlmDirectoryShape } from './onboard.ts'
 import { isDelegated } from './delegation.ts'
 import { runLegacySettingsImport, type LegacyImportLogger, type SettingsUpdateSeam } from './legacy-import.ts'
+import { registerPanelRpc } from './panel-rpc.ts'
 
 export const name = 'dsh-topics-memory'
 
@@ -1144,6 +1145,16 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
     }).catch((error) => {
       warn(`dsh-topics-memory 旧 settings 迁移失败（不影响启动，下次启动重试）：${error instanceof Error ? error.message : String(error)}`)
     })
+  })
+
+  // ---- Web panel exact /api routes (T5 切片①骨架) ----
+  // The client half (src/client.ts) mounts the topics-memory nav entry and
+  // panel; its data tabs probe these exact routes, which are 501 stubs until
+  // the data slices land. Same delayed-service pattern as the legacy import
+  // above: the inject callback fires the moment the connection service
+  // exists, and a host without one (bare harness) registers nothing.
+  ctx.inject(['connection'], (cctx) => {
+    registerPanelRpc(cctx)
   })
 }
 
