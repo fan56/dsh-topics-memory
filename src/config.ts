@@ -156,14 +156,13 @@ export type TopicsConfigValue = {
   deprecatedTtlDays: number
   usageBoost: number
   /** Zero-open decay (v5). Optional in this TS view only (same sentinel
-   *  pattern as the jev keys): bare-harness DEFAULTS predates it —
-   *  consumers must treat undefined as the documented default (false). */
+   *  pattern as the jev keys): optional in this TS view for compatibility;
+   *  CONFIG_DEFAULTS supplies the runtime fallback (false). */
   zeroOpenDecay?: boolean
   pushDebounceSeconds: number
   /** System One integration keys (design 2026-09-25 §4). Optional in this TS
-   *  view only: index.ts's bare-harness DEFAULTS literal predates them and
-   *  schemastery applies the runtime defaults on real hosts — consumers must
-   *  treat undefined as the documented default. */
+   *  view only: optional in this TS view for compatibility; CONFIG_DEFAULTS
+   *  supplies the runtime fallback on real hosts and bare harnesses. */
   jevEnabled?: boolean
   jevBackend?: 'zen' | 'native' | 'openrouter'
   jevModel?: string
@@ -172,15 +171,66 @@ export type TopicsConfigValue = {
   jevLayaFallback?: boolean
   jevLayaUrl?: string
   /** Injection-quality line keys (spec §7). Optional in this TS view only
-   *  (same sentinel pattern as the jev keys): index.ts's bare-harness
-   *  DEFAULTS literal predates them — consumers must treat undefined as the
-   *  documented default ('' / '' / 'off' = every new behavior zeroed). */
+   *  (same sentinel pattern as the jev keys): CONFIG_DEFAULTS supplies the
+   *  runtime fallback ('' / '' / 'off' = every new behavior zeroed). */
   embeddingProvider?: string
   embeddingModel?: string
   packageMode?: 'off' | 'shadow' | 'on'
   /** Lesson injection gate (B2). Optional in this TS view only (sentinel
    *  pattern as above) — consumers treat undefined as 'off'. */
   lessonInject?: 'off' | 'shadow' | 'on'
+}
+
+export const CONFIG_DEFAULTS: TopicsConfigValue = {
+  repo: '',
+  autoInject: true,
+  injectDedup: true,
+  suppressEcho: true,
+  topK: 4,
+  perTopicBudget: 300,
+  totalBudget: 1500,
+  matchThreshold: 0.3,
+  tagBoost: 0.15,
+  injectMode: 'pointer',
+  qualityLane: 'sampled',
+  graphDepth: 2,
+  recencyWindowDays: 7,
+  autoObserve: true,
+  includeSubagents: false,
+  observationMaxChars: 2000,
+  distillEveryTurns: 5,
+  distillOnSessionEnd: true,
+  distillProvider: '',
+  distillModel: '',
+  distillBatchSize: 40,
+  distillMaxModelCalls: 8,
+  consolidateCadence: 'daily',
+  deprecatedTtlDays: 15,
+  usageBoost: 0.15,
+  zeroOpenDecay: false,
+  pushDebounceSeconds: 45,
+  jevEnabled: false,
+  jevBackend: 'zen',
+  jevModel: '',
+  jevTimeoutMs: 3000,
+  jevSecretFile: '',
+  jevLayaFallback: false,
+  jevLayaUrl: 'http://127.0.0.1:8000/v1/systemone',
+  embeddingProvider: '',
+  embeddingModel: '',
+  packageMode: 'off',
+  lessonInject: 'off',
+}
+
+/** String-valued enums accepted by parseConfigValue; booleans render as on/off. */
+export const CONFIG_CHOICES: Partial<Record<ConfigKey, readonly string[]>> = {
+  injectMode: ['pointer', 'digest'],
+  qualityLane: ['off', 'sampled', 'always'],
+  consolidateCadence: ['off', 'daily', '3d', '7d'],
+  jevBackend: ['zen', 'native', 'openrouter'],
+  embeddingProvider: ['', 'ollama'],
+  packageMode: ['off', 'shadow', 'on'],
+  lessonInject: ['off', 'shadow', 'on'],
 }
 
 export const CONFIG_KEYS = [

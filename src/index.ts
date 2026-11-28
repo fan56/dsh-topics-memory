@@ -49,7 +49,7 @@ import { Distiller, defaultModelCaller, type DistillResult, type LlmCandidateSha
 import { Consolidator, dropExpiredDeprecated, type ConsolidateResult } from './consolidate.ts'
 import { SlowLane } from './quality.ts'
 import type { SlowDelivery } from './service.ts'
-import { CONFIG_KEYS, TopicsConfig, type TopicsConfigValue } from './config.ts'
+import { CONFIG_DEFAULTS, CONFIG_KEYS, TopicsConfig, type TopicsConfigValue } from './config.ts'
 import type { AskServiceResolver, AskServiceShape, LlmDirectoryResolver, LlmDirectoryShape } from './onboard.ts'
 import { isDelegated } from './delegation.ts'
 import { runLegacySettingsImport, type LegacyImportLogger, type SettingsUpdateSeam } from './legacy-import.ts'
@@ -426,12 +426,12 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
     const v: Record<string, unknown> = {}
     for (const k of CONFIG_KEYS) {
       const slot = (config as Record<string, unknown>)[k]
-      // Skip absent keys so the DEFAULTS fold below keeps them (an explicit
+      // Skip absent keys so the CONFIG_DEFAULTS fold below keeps them (an explicit
       // undefined spread would wipe the default).
       if (slot !== undefined) v[k] = readConfigValue(slot)
     }
     // Schema defaults may not be applied by bare test harnesses; fill them in.
-    return { ...DEFAULTS, ...v } as TopicsConfigValue
+    return { ...CONFIG_DEFAULTS, ...v } as TopicsConfigValue
   }
 
   const root = paths.resolveBundleRoot()
@@ -1147,47 +1147,12 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
     })
   })
 
-  // ---- Web panel exact /api routes (T5 切片①骨架) ----
-  // The client half (src/client.ts) mounts the topics-memory nav entry and
-  // panel; its data tabs probe these exact routes, which are 501 stubs until
-  // the data slices land. Same delayed-service pattern as the legacy import
-  // above: the inject callback fires the moment the connection service
-  // exists, and a host without one (bare harness) registers nothing.
+  // ---- Web panel exact /api routes (T6 切片②数据面) ----
+  // The client half mounts the topics-memory nav entry and five data tabs.
+  // Routes reuse the live store/service/config snapshot created above; the
+  // delayed-service pattern keeps bare harnesses and hosts without `/api`
+  // working while registering as soon as the connection service appears.
   ctx.inject(['connection'], (cctx) => {
-    registerPanelRpc(cctx)
+    registerPanelRpc(cctx, { store, service, getConfig: cfgNow })
   })
-}
-
-/** Config defaults for harnesses that skip schemastery's default application. */
-const DEFAULTS: TopicsConfigValue = {
-  repo: '',
-  autoInject: true,
-  injectDedup: true,
-  suppressEcho: true,
-  topK: 4,
-  perTopicBudget: 300,
-  totalBudget: 1500,
-  matchThreshold: 0.3,
-  tagBoost: 0.15,
-  injectMode: 'pointer',
-  qualityLane: 'sampled',
-  graphDepth: 2,
-  recencyWindowDays: 7,
-  autoObserve: true,
-  includeSubagents: false,
-  observationMaxChars: 2000,
-  distillEveryTurns: 5,
-  distillOnSessionEnd: true,
-  distillProvider: '',
-  distillModel: '',
-  distillBatchSize: 40,
-  distillMaxModelCalls: 8,
-  consolidateCadence: 'daily',
-  deprecatedTtlDays: 15,
-  embeddingProvider: '',
-  embeddingModel: '',
-  packageMode: 'off',
-  lessonInject: 'off',
-  usageBoost: 0.15,
-  pushDebounceSeconds: 45,
 }

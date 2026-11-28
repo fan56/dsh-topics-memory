@@ -1,12 +1,12 @@
 /**
  * Client (browser) half of `@aiwayds/dsh-topics-memory` — the web panel
- * carrier (T5 切片①).
+ * carrier (T5 切片① / T6 切片②).
  *
  * Registers the `topics-memory` navigation entry (`sidebar.panellist`) and
  * the keyed `main` panel with the five-tab shell from the approved prototype
- * (topics / 统计 / 配置 / Graph / Pipeline 健康). 切片① is the carrier only:
- * every tab renders a placeholder body — the data routes are host-side 501
- * stubs (src/panel-rpc.ts) until the data slices land.
+ * (topics / 统计 / 配置 / Graph / Pipeline 健康). 切片② connects every tab to
+ * the host's real-data Connection RPC wrapper: entering a tab loads once and a
+ * manual refresh button reloads it. Per-tab content rendering remains T7-T11.
  *
  * Mount mechanism (research/T2-web-panel-mount-mechanism.md): the host
  * client-module scan admits this package because package.json declares
@@ -40,8 +40,20 @@ void (function topicsMemoryPanel() {
   /** Nav order: after the first-party pages (ui-schedule 10) and the registry precedents (50/60). */
   const PANEL_ORDER = 70
 
-  /** Host-side stub routes (src/panel-rpc.ts) the data tabs will consume once the data slices land. */
+  /** Host-side real-data routes (src/panel-rpc.ts) the five tabs consume. */
   const PANEL_API_PREFIX = '/api/topics-memory'
+  const PANEL_RPC_NAMESPACE = 'topics-memory'
+  type PanelEndpoint = 'topics' | 'stats' | 'graph' | 'pipeline' | 'config'
+
+  type PanelRpcResult =
+    | { ok: true; value: unknown }
+    | { ok: false; error: { message: string } }
+
+  interface PanelConnection {
+    rpc: {
+      call(channel: string, endpoint: string, payload: unknown): Promise<PanelRpcResult>
+    }
+  }
 
   /** The loader facade as the bootstrap queue script installs it. */
   interface ModuleLoader {
@@ -56,6 +68,8 @@ void (function topicsMemoryPanel() {
       ...children: unknown[]
     ): unknown
     useState<T>(initial: T): [T, (next: T) => void]
+    useEffect(effect: () => void | (() => void), deps?: readonly unknown[]): void
+    useRef<T>(initial: T): { current: T }
   }
 
   /** The slot registry face this bundle's apply touches (typed locally — a classic script imports nothing). */
@@ -67,6 +81,7 @@ void (function topicsMemoryPanel() {
   /** Browser services this bundle's apply needs (the bundle face exports `inject: ['slots']`). */
   interface PanelClientContext {
     slots: SlotsService
+    connection: PanelConnection
     effect(effect: () => (() => void) | void, name?: string): unknown
   }
 
@@ -80,12 +95,11 @@ void (function topicsMemoryPanel() {
   interface TabDef {
     id: string
     label: string
-    /** Placeholder headline (the tab's future content, per the approved prototype). */
+    /** Headline for the not-yet-rendered tab body. */
     title: string
-    /** Placeholder body copy, phrased from the prototype's per-tab notes and the T3 decisions. */
+    /** Loading/error/ready copy; concrete content remains each tab slice's job. */
     note: string
-    /** Future data seam shown in the placeholder; null = the settings wire (配置 tab), not an exact route. */
-    endpoint: string | null
+    endpoint: PanelEndpoint
     icon: (props: { size?: number } | undefined) => unknown
   }
 
@@ -97,6 +111,17 @@ void (function topicsMemoryPanel() {
     factory(require) {
       const React = require('react') as ReactApi
       const h = React.createElement
+
+      /** Authenticated Connection Fetch wrapper shared by all five tabs. */
+      async function fetchPanelData(
+        connection: PanelConnection,
+        endpoint: PanelEndpoint,
+        payload: unknown = {},
+      ): Promise<unknown> {
+        const result = await connection.rpc.call('/api', `${PANEL_RPC_NAMESPACE}/${endpoint}`, payload)
+        if (!result.ok) throw new Error(result.error.message)
+        return result.value
+      }
 
       /** Stroke-icon wrapper shared by every icon in the panel (原型 svg.icon: 1.8 stroke, round caps). */
       function strokeIcon(
@@ -161,32 +186,32 @@ void (function topicsMemoryPanel() {
         {
           id: 'topics', label: 'Topics', icon: TopicsIcon,
           title: 'Topics 列表',
-          note: '按 workspace 分组的条目列表 + 详情联动（结论 / 依赖 / 被引 / 变更历史）。数据走 exact /api route，尚未接入。',
-          endpoint: `${PANEL_API_PREFIX}/topics`,
+          note: '列表、详情、backlinks 与变更历史数据已接入；具体渲染由 T7 接入。',
+          endpoint: 'topics',
         },
         {
           id: 'stats', label: '统计', icon: StatsIcon,
           title: '检索与打开统计',
-          note: 'hitRate / openRate / zeroHitRounds / topTopics / nearMissHistogram / avgBudgetUtilization（aggregateStats 聚合）。数据走 exact /api route，尚未接入。',
-          endpoint: `${PANEL_API_PREFIX}/stats`,
+          note: 'aggregateStats / openPanel / usage / zeroOpen 数据已接入；具体渲染由 T8 接入。',
+          endpoint: 'stats',
         },
         {
           id: 'config', label: '配置', icon: ConfigIcon,
           title: '面板配置',
-          note: '常用键可编辑（写回走 settings wire：configForms / settings.mutate），其余键只读。写回通路尚未接入。',
-          endpoint: null,
+          note: 'CONFIG_KEYS 全键的默认值、当前值与枚举已接入；settings wire 写回由 T11 接入。',
+          endpoint: 'config',
         },
         {
           id: 'graph', label: 'Graph', icon: GraphIcon,
           title: '依赖图',
-          note: 'viz.buildGraph 的 VizGraph JSON 面板内自渲染（depends/link 边、状态着色、节点联动 + 跳转 Topics）。数据走 exact /api route，尚未接入。',
-          endpoint: `${PANEL_API_PREFIX}/graph`,
+          note: 'viz.buildGraph 的 nodes / edges / conclusions 已接入；面板内渲染由 T9 接入。',
+          endpoint: 'graph',
         },
         {
           id: 'pipeline', label: 'Pipeline 健康', icon: PipelineIcon,
           title: 'Pipeline 健康',
-          note: 'pipeline-events.jsonl 台账 + distill/consolidate state + 快道心跳；无推送通道，进 tab 刷新 + 轮询。数据走 exact /api route，尚未接入。',
-          endpoint: `${PANEL_API_PREFIX}/pipeline`,
+          note: '台账、distill/consolidate state 与快道心跳已接入；进 tab 或手动刷新，不自动轮询。',
+          endpoint: 'pipeline',
         },
       ]
 
@@ -219,27 +244,86 @@ void (function topicsMemoryPanel() {
 .tmm-placeholder-title{font-size:14px;font-weight:600;color:var(--tmm-text-dim)}
 .tmm-placeholder-note{max-width:520px;color:var(--tmm-text-faint)}
 .tmm-placeholder-seam{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--tmm-accent);background:var(--tmm-accent-soft);border-radius:4px;padding:2px 10px}
+.tmm-tab-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;max-width:720px;margin:0 auto 12px;color:var(--tmm-text-dim);font-size:12px}
+.tmm-load-state{display:inline-flex;align-items:center;gap:6px}
+.tmm-load-state::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--tmm-text-faint)}
+.tmm-load-state-ready::before{background:#54d68a}
+.tmm-load-state-error::before{background:#ff6b7a}
+.tmm-refresh{appearance:none;border:1px solid var(--tmm-border);background:var(--tmm-bg-elev);color:var(--tmm-text);font:inherit;font-size:12px;line-height:1.4;padding:5px 12px;border-radius:var(--tmm-radius-sm);cursor:pointer}
+.tmm-refresh:hover:not(:disabled){border-color:var(--tmm-accent);color:var(--tmm-accent)}
+.tmm-refresh:disabled{cursor:wait;opacity:.5}
 `
 
-      /** One tab's placeholder body: what the tab will show, and which seam it will read through. */
-      function TabBody(props: { tab: TabDef }) {
+      interface TabLoadState {
+        status: 'loading' | 'ready' | 'error'
+        data?: unknown
+        error?: string
+      }
+
+      /** One tab's data-loading shell. Concrete content rendering stays in T7-T11. */
+      function TabBody(props: { tab: TabDef; connection: PanelConnection }) {
         const tab = props.tab
-        return h('div', { className: 'tmm-placeholder' },
-          h('h2', { className: 'tmm-placeholder-title' }, tab.title),
-          h('p', { className: 'tmm-placeholder-note' }, tab.note),
-          h('code', { className: 'tmm-placeholder-seam' },
-            tab.endpoint === null ? 'settings wire（未接入）' : `${tab.endpoint} → 501（骨架占位）`),
+        const [state, setState] = React.useState<TabLoadState>({ status: 'loading' })
+        const mounted = React.useRef(true)
+        const requestSeq = React.useRef(0)
+
+        async function refresh(): Promise<void> {
+          const seq = ++requestSeq.current
+          setState({ status: 'loading' })
+          try {
+            const data = await fetchPanelData(props.connection, tab.endpoint)
+            if (mounted.current && seq === requestSeq.current) setState({ status: 'ready', data })
+          } catch (error) {
+            if (mounted.current && seq === requestSeq.current) {
+              setState({ status: 'error', error: error instanceof Error ? error.message : String(error) })
+            }
+          }
+        }
+
+        React.useEffect(() => {
+          mounted.current = true
+          void refresh()
+          return () => {
+            mounted.current = false
+            requestSeq.current += 1
+          }
+        }, [])
+
+        const statusText = state.status === 'loading'
+          ? '加载中…'
+          : state.status === 'ready' ? '数据已加载' : '刷新失败'
+        const note = state.status === 'loading'
+          ? '正在从 host 读取真实数据…'
+          : state.status === 'ready'
+            ? '数据通路已就绪；本 tab 内容渲染由对应切片接入。'
+            : state.error ?? '未知错误'
+        return h('div', null,
+          h('div', { className: 'tmm-tab-toolbar' },
+            h('span', { className: `tmm-load-state tmm-load-state-${state.status}` }, statusText),
+            h('button', {
+              type: 'button',
+              className: 'tmm-refresh',
+              disabled: state.status === 'loading',
+              onClick: () => { void refresh() },
+            }, '刷新'),
+          ),
+          h('div', { className: 'tmm-placeholder' },
+            h('h2', { className: 'tmm-placeholder-title' }, tab.title),
+            h('p', { className: 'tmm-placeholder-note' }, note),
+            h('p', { className: 'tmm-placeholder-note' }, tab.note),
+            h('code', { className: 'tmm-placeholder-seam' }, `${PANEL_API_PREFIX}/${tab.endpoint}`),
+          ),
         )
       }
 
-      /** The panel page: topbar + five switchable tabs, local state only (slice① has no data). */
-      function TopicsMemoryPanel() {
+      /** The panel page: topbar + five switchable tabs, each loading through the shared RPC wrapper. */
+      function TopicsMemoryPanel(props: { connection: PanelConnection }) {
         const [active, setActive] = React.useState(TABS[0]!.id)
         return h('div', { className: 'tmm-panel' },
           h('header', { className: 'tmm-topbar' },
             h('div', { className: 'tmm-title' }, h(PanelIcon, { size: 16 }), h('h1', { className: 'tmm-h1' }, PANEL_LABEL)),
             h('span', { className: 'tmm-spacer' }),
-            h('span', { className: 'tmm-badge' }, '切片①骨架'),
+            h('span', { className: 'tmm-badge' }, '切片②数据面'),
           ),
           h('nav', { className: 'tmm-tabs', role: 'tablist', 'aria-label': 'topics-memory 面板页签' },
             ...TABS.map(tab => h('button', {
@@ -250,13 +334,13 @@ void (function topicsMemoryPanel() {
             }, h(tab.icon, { size: 14 }), h('span', null, tab.label))),
           ),
           h('div', { className: 'tmm-body' },
-            ...TABS.filter(tab => tab.id === active).map(tab => h(TabBody, { key: tab.id, tab })),
+            ...TABS.filter(tab => tab.id === active).map(tab => h(TabBody, { key: tab.id, tab, connection: props.connection })),
           ),
         )
       }
 
-      /** Service inject: the slot registry is the only browser service the carrier touches. */
-      const inject = ['slots']
+      /** Browser services this bundle's apply needs. */
+      const inject = ['slots', 'connection']
 
       /**
        * Register the navigation entry and the panel.
@@ -278,7 +362,7 @@ void (function topicsMemoryPanel() {
         // slots when they mount, which can follow this activation.
         ctx.slots.inject('main', () => ctx.slots.register(
           { name: 'main', key: PANEL_ID },
-          TopicsMemoryPanel,
+          () => h(TopicsMemoryPanel, { connection: ctx.connection }),
         ))
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register(
           { name: 'sidebar.panellist', id: PANEL_ID, label: PANEL_LABEL, order: PANEL_ORDER },
