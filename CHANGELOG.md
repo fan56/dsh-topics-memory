@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.27.0 (2026-11-28)
+
+- **Added: web profile panel「主题记忆」** — the plugin now contributes a first-class web profile panel via the host's client-seam mechanism (`exports["./client"]` + `dsh.client` registering `sidebar.panellist` + a `main` keyed slot; dsh-subagent-registry precedent). Five tabs, all fed by a new host-side exact `/api/topics-memory/*` route set (owner-only):
+  - **Topics** — workspace-grouped list with draft/stable/deprecated badges, per-topic detail (conclusion / impact / depends / backlinks / git-style change history).
+  - **统计** — retrieval hit rate, open rate, zero-hit rounds, budget utilization, Top-N injection distribution, near-miss histogram, zero-open list (all computed by the existing ilog pure functions).
+  - **配置** — the safe retrieval/injection keys editable (atomic `ConfigFormController.mutate`, settings-wire fallback for hosts without ui-settings), everything else read-only.
+  - **Graph** — the depends/link graph with semantic zoom: SVG-viewport projection (spacing expands with scale, radii near-constant), three-level LOD with priority label collision culling, phyllotaxis seeding for large graphs, wheel zoom 0.35–6x anchored at the cursor, background-drag pan, double-click/button reset, 180ms ease-out transitions, HUD + LOD badge. Node click → summary card → "跳转 Topics" deep link.
+  - **Pipeline 健康** — observation backlog, last distill/consolidate, fast-lane heartbeat, ledger digest over the 7 pipeline event kinds, broken/conflicts surfacing.
+  - Follows the host theme (samples the page surface on mount, resamples on theme-class flips; dark hosts keep the panel's dark defaults). Entry label 主题记忆 (id `topics-memory`, unchanged).
+- Host-side panel RPC routes validate payloads per-key (optional keys fall back silently; invalid types/NaN warn and fall back to the default), never return raw `values` (keeps the host's secret redaction contract), and enforce the owner principal on every route.
+- Client bundle is a classic script assembled by `scripts/build-client.mjs` with per-tab IIFE isolation, `vm.Script` classic-syntax validation (npm's `node --check` parses `type:module` files as ESM — a false negative), `$`-template-safe seam splicing, and a non-function-export rejection gate.
+- Internal: tests 581 → 585+ (client-side escape/zoom/LOD/race coverage incl. real-cordis fiber fixtures), `@deepseek-ai/dsh-client-connection` + `dsh-client-ui-settings` declared as optional peers, sidebar label renamed to 主题记忆 per user review, plus three residual fixes from the delivery review (empty-error fallback, narrow-screen pipeline card spacing, click-suppress hygiene on the off-canvas drag cancel).
+
 ## Unreleased
 
 - Added: npm packaged upgrade regression test (pnpm 11 strictDepBuilds, see dsh-subagent-registry#10)

@@ -23,7 +23,8 @@ const pkgName = '@aiwayds/dsh-topics-memory'
 const registry = 'https://registry.npmjs.org'
 const installHooks = ['preinstall', 'install', 'postinstall']
 const baselineVersion = '0.26.0'
-const repoVersion = '0.25.0'
+// Read live so a package.json version bump never desyncs this assertion.
+const repoVersion = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).version
 const bundlePatch = './cordis.patch.yml'
 
 if (!existsSync(join(repoRoot, 'lib', 'index.js'))) {

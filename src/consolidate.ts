@@ -307,8 +307,8 @@ function clusterInstructions(cluster: TopicCluster): string {
  * The prefilter's jev config slice — undefined unless jevEnabled is explicitly
  * true (default-off master switch: false ⇒ the whole branch is dead code and
  * today's behavior runs untouched). Optional keys fall back to their
- * documented defaults (config.ts: the bare-harness DEFAULTS literal predates
- * them; consumers treat undefined as the default).
+ * documented defaults (config.ts: CONFIG_DEFAULTS supplies the runtime
+ * fallback; consumers still tolerate undefined from older callers).
  */
 function jevConfigOf(cfg: TopicsConfigValue): JevAskConfig | undefined {
   if (cfg.jevEnabled !== true) return undefined

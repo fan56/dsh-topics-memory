@@ -27,7 +27,17 @@ import { metaDir } from './paths.ts'
  *  `lesson-conflict-flagged` is the lesson distill branch's conflict
  *  self-check flag (B2 决议 5): informational for the B4 approval surface —
  *  the draft still lands as hint, no lifecycle state changes on this event. */
-export type PipelineEventKind = 'slow-lane-outcome' | 'distill-op-invalid' | 'distill-op-retry-exhausted' | 'link-ref-rejected' | 'seam-observations-fed' | 'seam-lesson-status' | 'lesson-conflict-flagged'
+export const PIPELINE_EVENT_KINDS = [
+  'slow-lane-outcome',
+  'distill-op-invalid',
+  'distill-op-retry-exhausted',
+  'link-ref-rejected',
+  'seam-observations-fed',
+  'seam-lesson-status',
+  'lesson-conflict-flagged',
+] as const
+
+export type PipelineEventKind = (typeof PIPELINE_EVENT_KINDS)[number]
 
 /** File NAME inside the bundle's meta dir (path via pipelineEventsFile). */
 export const PIPELINE_EVENTS_FILE = 'pipeline-events.jsonl'
@@ -47,18 +57,63 @@ const DETAIL_VALUE_MAX_CHARS = 256
 
 /** Runtime mirror of PipelineEventKind — the closed vocabulary is enforced
  *  at the write gate too (a JS caller cannot smuggle an unknown kind in). */
-const KNOWN_KINDS: ReadonlySet<string> = new Set<string>([
-  'slow-lane-outcome',
-  'distill-op-invalid',
-  'distill-op-retry-exhausted',
-  'link-ref-rejected',
-  'seam-observations-fed',
-  'seam-lesson-status',
-  'lesson-conflict-flagged',
-])
+const KNOWN_KINDS: ReadonlySet<string> = new Set<string>(PIPELINE_EVENT_KINDS)
 
 export function pipelineEventsFile(bundleDir: string): string {
   return join(metaDir(bundleDir), PIPELINE_EVENTS_FILE)
+}
+
+/** Read the newest ledger rows without mutating or compacting the live file.
+ * Blank/torn lines and unknown event kinds are ignored, matching the writer's
+ * fail-open discipline. Detail values are re-narrowed to the scalar whitelist
+ * so a hand-edited sidecar cannot smuggle objects into the panel payload. */
+export async function readPipelineEvents(bundleDir: string, limit = 200): Promise<PipelineEvent[]> {
+  if (limit <= 0) return []
+  let raw: string
+  try {
+    raw = await readFile(pipelineEventsFile(bundleDir), 'utf8')
+  } catch {
+    return []
+  }
+  const out: PipelineEvent[] = []
+  for (const line of raw.split('\n')) {
+    if (line.trim() === '') continue
+    try {
+      const parsed = JSON.parse(line) as { at?: unknown; kind?: unknown; detail?: unknown }
+      if (typeof parsed.at !== 'string' || typeof parsed.kind !== 'string' || !KNOWN_KINDS.has(parsed.kind)) continue
+      const event: PipelineEvent = { at: parsed.at, kind: parsed.kind as PipelineEventKind }
+      if (parsed.detail !== null && typeof parsed.detail === 'object' && !Array.isArray(parsed.detail)) {
+        const detail: Record<string, string | number | boolean> = {}
+        for (const [key, value] of Object.entries(parsed.detail)) {
+          if (Object.keys(detail).length >= DETAIL_MAX_ENTRIES) break
+          if (typeof value === 'string' && value !== '') detail[key.slice(0, DETAIL_KEY_MAX_CHARS)] = value.slice(0, DETAIL_VALUE_MAX_CHARS)
+          else if (typeof value === 'number' && Number.isFinite(value)) detail[key.slice(0, DETAIL_KEY_MAX_CHARS)] = value
+          else if (typeof value === 'boolean') detail[key.slice(0, DETAIL_KEY_MAX_CHARS)] = value
+        }
+        if (Object.keys(detail).length > 0) event.detail = detail
+      }
+      out.push(event)
+    } catch {
+      // A torn tail line is routine after a crash mid-append.
+    }
+  }
+  return out.slice(-Math.max(1, Math.trunc(limit)))
+}
+
+/** Panel-facing pure summary: full-ledger counts plus a bounded recent tail. */
+export function summarizePipelineEvents(events: readonly PipelineEvent[], recentLimit = 200): {
+  total: number
+  counts: Record<PipelineEventKind, number>
+  events: PipelineEvent[]
+} {
+  const counts = {} as Record<PipelineEventKind, number>
+  for (const kind of PIPELINE_EVENT_KINDS) counts[kind] = 0
+  for (const event of events) counts[event.kind] += 1
+  return {
+    total: events.length,
+    counts,
+    events: recentLimit <= 0 ? [] : events.slice(-Math.max(1, Math.trunc(recentLimit))),
+  }
 }
 
 // Serialized like jev/log: single-record appends are line-atomic anyway, but
