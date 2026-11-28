@@ -1,12 +1,15 @@
 /**
  * Client (browser) half of `@aiwayds/dsh-topics-memory` — the web panel
- * carrier (T5 切片① / T6 切片②).
+ * shell (T5 切片① / T6 切片② / T6b 切片②b).
  *
- * Registers the `topics-memory` navigation entry (`sidebar.panellist`) and
- * the keyed `main` panel with the five-tab shell from the approved prototype
- * (topics / 统计 / 配置 / Graph / Pipeline 健康). 切片② connects every tab to
- * the host's real-data Connection RPC wrapper: entering a tab loads once and a
- * manual refresh button reloads it. Per-tab content rendering remains T7-T11.
+ * Since T6b this file is only the shell: the `topics-memory` navigation entry,
+ * the keyed `main` panel container, tab switching, the shared Connection RPC
+ * fetch wrapper and the enter-tab-load + manual-refresh convention. Each tab
+ * lives in its own module (src/client/tab-topics.ts, tab-stats.ts,
+ * tab-config.ts, tab-graph.ts, tab-pipeline.ts) and src/client/shared.ts is
+ * their type-only contract, so the five tab slices (T7-T11) can proceed in
+ * parallel without touching this file. The thin registry below (TABS) is the
+ * single place the shell names a tab module.
  *
  * Mount mechanism (research/T2-web-panel-mount-mechanism.md): the host
  * client-module scan admits this package because package.json declares
@@ -19,14 +22,41 @@
  * same pattern the dsh-subagent-registry precedent (lib/client.js:1639-1660)
  * and first-party ui-schedule (src/client/index.ts:223-252) use.
  *
- * Artifact form: this source is a global script — no imports, no exports —
- * compiled verbatim by the same `tsc` run as the host half, which keeps this
- * half type-checked; scripts/build-client.mjs then strips the `export {}`
- * marker tsc appends under `"type": "module"` and proves the result is free
- * of module syntax (the browser would otherwise lose the whole artifact to a
- * SyntaxError). Every name stays inside the IIFE — nothing leaks into the
- * page's global namespace or the generated declaration file.
+ * Artifact form: the shell and the five tab modules are compiled by the same
+ * `tsc` run as the host half, which keeps everything type-checked; the tab
+ * modules are `import type`-only ESM whose emit carries no runtime module
+ * syntax. scripts/build-client.mjs then strips the `export {}` marker tsc
+ * appends under `"type": "module"`, splices the five tab modules' emit into
+ * the `__TMM_TAB_MODULES__` seam inside the factory, and proves the result is
+ * free of module syntax (the browser would otherwise lose the whole artifact
+ * to a SyntaxError). Every name stays inside the IIFE — nothing leaks into
+ * the page's global namespace or the generated declaration file.
  */
+
+import type {
+  ModuleLoader,
+  PanelClientContext,
+  PanelConnection,
+  PanelDocument,
+  PanelEndpoint,
+  ReactApi,
+  SlotsService,
+  TabContext,
+  TabRegistration,
+} from './client/shared.ts'
+
+/**
+ * Tab-module seam, type side: the five factories are provided at runtime by
+ * build-client.mjs splicing the compiled tab modules into the
+ * `__TMM_TAB_MODULES__` marker inside the factory below; `declare` keeps the
+ * shell type-checked against that contract and is erased on emit.
+ */
+declare function createTopicsTab(ctx: TabContext): TabRegistration
+declare function createStatsTab(ctx: TabContext): TabRegistration
+declare function createConfigTab(ctx: TabContext): TabRegistration
+declare function createGraphTab(ctx: TabContext): TabRegistration
+declare function createPipelineTab(ctx: TabContext): TabRegistration
+
 void (function topicsMemoryPanel() {
   /** Package name; also the id this Client artifact must register its factory under. */
   const PACKAGE = '@aiwayds/dsh-topics-memory'
@@ -43,65 +73,6 @@ void (function topicsMemoryPanel() {
   /** Host-side real-data routes (src/panel-rpc.ts) the five tabs consume. */
   const PANEL_API_PREFIX = '/api/topics-memory'
   const PANEL_RPC_NAMESPACE = 'topics-memory'
-  type PanelEndpoint = 'topics' | 'stats' | 'graph' | 'pipeline' | 'config'
-
-  type PanelRpcResult =
-    | { ok: true; value: unknown }
-    | { ok: false; error: { message: string } }
-
-  interface PanelConnection {
-    rpc: {
-      call(channel: string, endpoint: string, payload: unknown): Promise<PanelRpcResult>
-    }
-  }
-
-  /** The loader facade as the bootstrap queue script installs it. */
-  interface ModuleLoader {
-    load(entry: { id: string; factory: (require: (specifier: string) => unknown) => unknown }): void
-  }
-
-  /** Minimal React surface this bundle uses, through the runtime `require('react')`. */
-  interface ReactApi {
-    createElement(
-      type: string | ((props: never) => unknown),
-      props?: Record<string, unknown> | null,
-      ...children: unknown[]
-    ): unknown
-    useState<T>(initial: T): [T, (next: T) => void]
-    useEffect(effect: () => void | (() => void), deps?: readonly unknown[]): void
-    useRef<T>(initial: T): { current: T }
-  }
-
-  /** The slot registry face this bundle's apply touches (typed locally — a classic script imports nothing). */
-  interface SlotsService {
-    register(options: Record<string, unknown>, component: unknown): () => void
-    inject(slotName: string, factory: () => unknown): unknown
-  }
-
-  /** Browser services this bundle's apply needs (the bundle face exports `inject: ['slots']`). */
-  interface PanelClientContext {
-    slots: SlotsService
-    connection: PanelConnection
-    effect(effect: () => (() => void) | void, name?: string): unknown
-  }
-
-  /** The DOM slice the scoped-stylesheet injection uses, read off `globalThis` (tsconfig has no DOM lib). */
-  interface PanelDocument {
-    head: { append(node: unknown): void }
-    createElement(tag: string): { dataset: Record<string, string>; textContent: string; append(...nodes: unknown[]): void; remove(): void }
-  }
-
-  /** One tab of the panel shell. */
-  interface TabDef {
-    id: string
-    label: string
-    /** Headline for the not-yet-rendered tab body. */
-    title: string
-    /** Loading/error/ready copy; concrete content remains each tab slice's job. */
-    note: string
-    endpoint: PanelEndpoint
-    icon: (props: { size?: number } | undefined) => unknown
-  }
 
   const loader = (globalThis as { __ModuleLoader__?: ModuleLoader }).__ModuleLoader__
   if (loader === undefined) return
@@ -111,6 +82,8 @@ void (function topicsMemoryPanel() {
     factory(require) {
       const React = require('react') as ReactApi
       const h = React.createElement
+
+      /* __TMM_TAB_MODULES__ */
 
       /** Authenticated Connection Fetch wrapper shared by all five tabs. */
       async function fetchPanelData(
@@ -139,6 +112,11 @@ void (function topicsMemoryPanel() {
         )
       }
 
+      /** Tab icon size guard: hosts may hand no props at all. */
+      function sizeOf(props: { size?: number } | undefined): number {
+        return typeof props?.size === 'number' && props.size > 0 ? props.size : 14
+      }
+
       /** The sidebar nav icon: the panel mark from the approved prototype. */
       function PanelIcon(props: { size?: number } | undefined) {
         const size = typeof props?.size === 'number' && props.size > 0 ? props.size : 16
@@ -147,73 +125,6 @@ void (function topicsMemoryPanel() {
           ['path', { d: 'M7 9h10M7 13h7M7 17h4' }],
         ])
       }
-
-      function TopicsIcon(props: { size?: number } | undefined) {
-        return strokeIcon(sizeOf(props), [['path', { d: 'M4 6h16M4 12h16M4 18h10' }]])
-      }
-
-      function StatsIcon(props: { size?: number } | undefined) {
-        return strokeIcon(sizeOf(props), [['path', { d: 'M4 20V10M10 20V4M16 20v-8M22 20H2' }]])
-      }
-
-      function ConfigIcon(props: { size?: number } | undefined) {
-        return strokeIcon(sizeOf(props), [
-          ['circle', { cx: 12, cy: 12, r: 3 }],
-          ['path', { d: 'M19.4 15a1.6 1.6 0 0 0 .3 1.7l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.7-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.6 1.6 0 0 0-1-1.4 1.6 1.6 0 0 0-1.7.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.7 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.6 1.6 0 0 0 1.4-1 1.6 1.6 0 0 0-.3-1.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.7.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.6 1.6 0 0 0 1 1.4 1.6 1.6 0 0 0 1.7-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.7v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.6 1.6 0 0 0-1.4 1z' }],
-        ])
-      }
-
-      function GraphIcon(props: { size?: number } | undefined) {
-        return strokeIcon(sizeOf(props), [
-          ['circle', { cx: 5, cy: 6, r: 2.5 }],
-          ['circle', { cx: 19, cy: 6, r: 2.5 }],
-          ['circle', { cx: 12, cy: 18, r: 2.5 }],
-          ['path', { d: 'M7 7.5l3.5 8M17 7.5l-3.5 8M7.5 6h9' }],
-        ])
-      }
-
-      function PipelineIcon(props: { size?: number } | undefined) {
-        return strokeIcon(sizeOf(props), [['path', { d: 'M22 12h-4l-3 8-6-16-3 8H2' }]])
-      }
-
-      /** Tab icon size guard: hosts may hand no props at all. */
-      function sizeOf(props: { size?: number } | undefined): number {
-        return typeof props?.size === 'number' && props.size > 0 ? props.size : 14
-      }
-
-      /** The five-tab shell (order and labels = the approved prototype). */
-      const TABS: readonly TabDef[] = [
-        {
-          id: 'topics', label: 'Topics', icon: TopicsIcon,
-          title: 'Topics 列表',
-          note: '列表、详情、backlinks 与变更历史数据已接入；具体渲染由 T7 接入。',
-          endpoint: 'topics',
-        },
-        {
-          id: 'stats', label: '统计', icon: StatsIcon,
-          title: '检索与打开统计',
-          note: 'aggregateStats / openPanel / usage / zeroOpen 数据已接入；具体渲染由 T8 接入。',
-          endpoint: 'stats',
-        },
-        {
-          id: 'config', label: '配置', icon: ConfigIcon,
-          title: '面板配置',
-          note: 'CONFIG_KEYS 全键的默认值、当前值与枚举已接入；settings wire 写回由 T11 接入。',
-          endpoint: 'config',
-        },
-        {
-          id: 'graph', label: 'Graph', icon: GraphIcon,
-          title: '依赖图',
-          note: 'viz.buildGraph 的 nodes / edges / conclusions 已接入；面板内渲染由 T9 接入。',
-          endpoint: 'graph',
-        },
-        {
-          id: 'pipeline', label: 'Pipeline 健康', icon: PipelineIcon,
-          title: 'Pipeline 健康',
-          note: '台账、distill/consolidate state 与快道心跳已接入；进 tab 或手动刷新，不自动轮询。',
-          endpoint: 'pipeline',
-        },
-      ]
 
       /** Scoped dark stylesheet — the prototype's variables renamed with the tmm- prefix, all selectors under .tmm-panel. */
       const PANEL_CSS = `
@@ -254,67 +165,24 @@ void (function topicsMemoryPanel() {
 .tmm-refresh:disabled{cursor:wait;opacity:.5}
 `
 
-      interface TabLoadState {
-        status: 'loading' | 'ready' | 'error'
-        data?: unknown
-        error?: string
+      /** The runtime surface handed to every tab module (types in src/client/shared.ts). */
+      const tabContext: TabContext = {
+        h,
+        React,
+        fetchPanelData,
+        strokeIcon,
+        iconSize: sizeOf,
+        panelApiPrefix: PANEL_API_PREFIX,
       }
 
-      /** One tab's data-loading shell. Concrete content rendering stays in T7-T11. */
-      function TabBody(props: { tab: TabDef; connection: PanelConnection }) {
-        const tab = props.tab
-        const [state, setState] = React.useState<TabLoadState>({ status: 'loading' })
-        const mounted = React.useRef(true)
-        const requestSeq = React.useRef(0)
-
-        async function refresh(): Promise<void> {
-          const seq = ++requestSeq.current
-          setState({ status: 'loading' })
-          try {
-            const data = await fetchPanelData(props.connection, tab.endpoint)
-            if (mounted.current && seq === requestSeq.current) setState({ status: 'ready', data })
-          } catch (error) {
-            if (mounted.current && seq === requestSeq.current) {
-              setState({ status: 'error', error: error instanceof Error ? error.message : String(error) })
-            }
-          }
-        }
-
-        React.useEffect(() => {
-          mounted.current = true
-          void refresh()
-          return () => {
-            mounted.current = false
-            requestSeq.current += 1
-          }
-        }, [])
-
-        const statusText = state.status === 'loading'
-          ? '加载中…'
-          : state.status === 'ready' ? '数据已加载' : '刷新失败'
-        const note = state.status === 'loading'
-          ? '正在从 host 读取真实数据…'
-          : state.status === 'ready'
-            ? '数据通路已就绪；本 tab 内容渲染由对应切片接入。'
-            : state.error ?? '未知错误'
-        return h('div', null,
-          h('div', { className: 'tmm-tab-toolbar' },
-            h('span', { className: `tmm-load-state tmm-load-state-${state.status}` }, statusText),
-            h('button', {
-              type: 'button',
-              className: 'tmm-refresh',
-              disabled: state.status === 'loading',
-              onClick: () => { void refresh() },
-            }, '刷新'),
-          ),
-          h('div', { className: 'tmm-placeholder' },
-            h('h2', { className: 'tmm-placeholder-title' }, tab.title),
-            h('p', { className: 'tmm-placeholder-note' }, note),
-            h('p', { className: 'tmm-placeholder-note' }, tab.note),
-            h('code', { className: 'tmm-placeholder-seam' }, `${PANEL_API_PREFIX}/${tab.endpoint}`),
-          ),
-        )
-      }
+      /** The thin five-tab registry (order and labels = the approved prototype). */
+      const TABS: readonly TabRegistration[] = [
+        createTopicsTab(tabContext),
+        createStatsTab(tabContext),
+        createConfigTab(tabContext),
+        createGraphTab(tabContext),
+        createPipelineTab(tabContext),
+      ]
 
       /** The panel page: topbar + five switchable tabs, each loading through the shared RPC wrapper. */
       function TopicsMemoryPanel(props: { connection: PanelConnection }) {
@@ -334,7 +202,7 @@ void (function topicsMemoryPanel() {
             }, h(tab.icon, { size: 14 }), h('span', null, tab.label))),
           ),
           h('div', { className: 'tmm-body' },
-            ...TABS.filter(tab => tab.id === active).map(tab => h(TabBody, { key: tab.id, tab, connection: props.connection })),
+            ...TABS.filter(tab => tab.id === active).map(tab => h(tab.render, { key: tab.id, tab, connection: props.connection })),
           ),
         )
       }
