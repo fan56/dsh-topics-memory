@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.1 (2026-11-29)
+
+- **Fixed: panel followed computed colors instead of the host's theme setting** — the desktop (macOS) frame paints `body` transparent (`html[data-platform='darwin'] body { background: transparent }`) so window vibrancy shows through, and an `rgba(0,0,0,0)` body misread as a dark host: light-mode desktops got a black panel. The panel now reads the host's actual theme preference — `<html data-ds-theme-source>` (`light` / `dark` / `system`, resolved via `prefers-color-scheme`) — and only falls back to opaque-ancestor surface sampling on hosts without the attribute. Reacts to setting changes and OS scheme flips live. (User-reported on desktop 0.27.0.)
+
 ## 0.27.0 (2026-11-28)
 
 - **Added: web profile panel「主题记忆」** — the plugin now contributes a first-class web profile panel via the host's client-seam mechanism (`exports["./client"]` + `dsh.client` registering `sidebar.panellist` + a `main` keyed slot; dsh-subagent-registry precedent). Five tabs, all fed by a new host-side exact `/api/topics-memory/*` route set (owner-only):
