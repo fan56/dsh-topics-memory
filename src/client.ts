@@ -205,6 +205,31 @@ void (function topicsMemoryPanel() {
       /** The style handle applyHostTheme writes the sampled tokens to. */
       interface PanelThemeTarget {
         style: { setProperty(key: string, value: string): void; removeProperty(key: string): void }
+        parentElement?: unknown
+      }
+
+      function parseColorChannels(color: string): { r: number; g: number; b: number; a: number } | null {
+        const m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s]+([\d.]+))?\s*\)/.exec(color)
+        if (m === null) return null
+        return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) }
+      }
+
+      /**
+       * Walk up from the panel and return the first OPAQUE ancestor surface.
+       * body is transparent on the macOS desktop (vibrancy shows through the
+       * page), and rgba(0,0,0,0) must not misread as a dark host.
+       */
+      function firstOpaqueSurface(start: unknown, view: NonNullable<PanelDocument['defaultView']>): { color: string; lum: number } | null {
+        let el: unknown = start
+        for (let depth = 0; depth < 16 && el !== null && el !== undefined; depth++) {
+          const channels = parseColorChannels(view.getComputedStyle(el).backgroundColor)
+          if (channels !== null && channels.a >= 1) {
+            const lum = (0.2126 * channels.r + 0.7152 * channels.g + 0.0722 * channels.b) / 255
+            return { color: view.getComputedStyle(el).backgroundColor, lum }
+          }
+          el = (el as { parentElement?: unknown }).parentElement
+        }
+        return null
       }
 
       function applyHostTheme(panel: PanelThemeTarget): void {
@@ -213,9 +238,25 @@ void (function topicsMemoryPanel() {
         const view = doc.defaultView
         if (view === undefined || view === null) return
         const style = panel.style
-        const bodyStyle = view.getComputedStyle(doc.body)
-        if (panelLuminance(bodyStyle.backgroundColor) < 0.5) {
-          // Dark host (or unparsable): the stylesheet defaults already fit.
+        // The host publishes its theme preference on <html data-ds-theme-source>
+        // ('light' | 'dark' | 'system'); ui-theme resolves 'system' through
+        // prefers-color-scheme. That setting — not computed colors — is the
+        // authoritative light/dark signal; color sampling is the fallback for
+        // hosts without ui-theme.
+        const root = doc.documentElement as { getAttribute?(name: string): string | null } | undefined
+        const source = typeof root?.getAttribute === 'function' ? root.getAttribute('data-ds-theme-source') : null
+        const darkQuery = view.matchMedia?.('(prefers-color-scheme: dark)')
+        let dark: boolean
+        if (source === 'dark') dark = true
+        else if (source === 'light') dark = false
+        else if (darkQuery !== undefined) dark = darkQuery.matches
+        else {
+          const surface = firstOpaqueSurface(panel.parentElement, view)
+          const bodyChannels = parseColorChannels(view.getComputedStyle(doc.body).backgroundColor)
+          dark = surface !== null ? surface.lum < 0.5 : bodyChannels === null ? true : (0.2126 * bodyChannels.r + 0.7152 * bodyChannels.g + 0.0722 * bodyChannels.b) / 255 < 0.5
+        }
+        if (dark) {
+          // Dark theme: the stylesheet defaults already fit.
           for (const key of ['--tmm-bg', '--tmm-bg-elev', '--tmm-bg-hover', '--tmm-border', '--tmm-text', '--tmm-text-dim', '--tmm-text-faint', '--tmm-accent', '--tmm-accent-soft']) style.removeProperty(key)
           return
         }
@@ -225,11 +266,12 @@ void (function topicsMemoryPanel() {
           const color = view.getComputedStyle(link).color
           if (panelLuminance(color) >= 0) accent = color
         }
-        style.setProperty('--tmm-bg', bodyStyle.backgroundColor)
+        const surface = firstOpaqueSurface(panel.parentElement, view)
+        style.setProperty('--tmm-bg', surface !== null ? surface.color : '#ffffff')
         style.setProperty('--tmm-bg-elev', '#ffffff')
         style.setProperty('--tmm-bg-hover', 'rgba(15,23,42,.06)')
         style.setProperty('--tmm-border', 'rgba(15,23,42,.14)')
-        style.setProperty('--tmm-text', bodyStyle.color)
+        style.setProperty('--tmm-text', view.getComputedStyle(doc.body).color)
         style.setProperty('--tmm-text-dim', 'rgba(15,23,42,.66)')
         style.setProperty('--tmm-text-faint', 'rgba(15,23,42,.45)')
         style.setProperty('--tmm-accent', accent)
@@ -281,7 +323,8 @@ void (function topicsMemoryPanel() {
           return () => { mountedPanelSwitch = null }
         }, [])
         // Host theme sync: sample on mount (the plugin-level effect runs before
-        // any panel exists), resample when the host flips its theme class.
+        // any panel exists), resample when the host flips its theme setting
+        // (data-ds-theme-source / class) or the OS scheme changes under `system`.
         React.useEffect(() => {
           const el = rootRef.current
           if (el === null) return
@@ -289,11 +332,18 @@ void (function topicsMemoryPanel() {
           const doc = (globalThis as { document?: PanelDocument }).document
           const view = doc?.defaultView
           const observerCtor = doc === undefined || view === undefined || view === null ? undefined : view.MutationObserver
-          if (doc === undefined || view === undefined || view === null || typeof observerCtor !== 'function') return
+          const cleanupMq = view?.matchMedia?.('(prefers-color-scheme: dark)')
+          if (cleanupMq?.addEventListener !== undefined) cleanupMq.addEventListener('change', () => applyHostTheme(el))
+          if (doc === undefined || view === undefined || view === null || typeof observerCtor !== 'function') {
+            return () => { cleanupMq?.removeEventListener?.('change', () => applyHostTheme(el)) }
+          }
           const observer = new observerCtor(() => { applyHostTheme(el) })
-          observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['class'] })
+          observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['class', 'data-ds-theme-source'] })
           observer.observe(doc.body, { attributes: true, attributeFilter: ['class'] })
-          return () => { observer.disconnect() }
+          return () => {
+            observer.disconnect()
+            cleanupMq?.removeEventListener?.('change', () => applyHostTheme(el))
+          }
         }, [])
         return h('div', { className: 'tmm-panel', ref: rootRef },
           h('header', { className: 'tmm-topbar' },
