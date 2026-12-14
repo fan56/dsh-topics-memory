@@ -11,31 +11,11 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMAGE="${IMAGE:-localhost/dsh-topics-memory-e2e:latest}"
 
-# Same resolution rule as ci.yml / release.yml and the dsh-cron/dsh-tui-pi
-# runners: newest of the `latest` (stable) and `next` (rc) dist-tags, never
-# hand-pinned. The container's global dsh closure decides whether the packed
-# plugin's peer floor passes the compatibility precheck at install time.
-NPM_VIEW_REG=""
-if ! npm view @deepseek-ai/dsh@latest version >/dev/null 2>&1; then
-  NPM_VIEW_REG="--registry=https://registry.npmjs.org"
-fi
-STABLE="$(npm view @deepseek-ai/dsh@latest version $NPM_VIEW_REG)"
-RC="$(npm view @deepseek-ai/dsh@next version $NPM_VIEW_REG 2>/dev/null || true)"
-DSH_VERSION="$STABLE"
-# Prerelease-aware newest-of(latest,next) — NOT sort -V (trap on record:
-# sort -V ranks 0.2.1-rc.2 above 0.2.1 once a stable lands on latest).
-DSH_VERSION="$STABLE"
-if [ -n "$RC" ] && node -e '
-  const parse = (v) => { const [core, pre] = v.split("-"); return { c: core.split(".").map(Number), pre } }
-  const A = parse(process.argv[1]), B = parse(process.argv[2])
-  for (let i = 0; i < 3; i++) {
-    if (A.c[i] !== B.c[i]) process.exit(A.c[i] > B.c[i] ? 0 : 1)
-  }
-  if ((A.pre === undefined) !== (B.pre === undefined)) process.exit(A.pre === undefined ? 0 : 1)
-  process.exit(String(A.pre ?? "") >= String(B.pre ?? "") ? 0 : 1)
-' "$RC" "$STABLE"; then
-  DSH_VERSION="$RC"
-fi
+# The supported dsh host is an explicit constant, never floated across
+# dist-tags: dsh `latest`/`next` can move independently of this source line.
+# BUMP RULE: raise this only in the PR that adapts the source to the new host
+# closure. Policy (2026-12-12): rolling is retired.
+DSH_VERSION='0.3.0-rc.1'
 printf '==> dsh closure: %s\n' "$DSH_VERSION"
 
 printf '==> building image %s (context: %s)\n' "$IMAGE" "$REPO_ROOT"
