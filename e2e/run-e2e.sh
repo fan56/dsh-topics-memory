@@ -15,7 +15,7 @@ IMAGE="${IMAGE:-localhost/dsh-topics-memory-e2e:latest}"
 # dist-tags: dsh `latest`/`next` can move independently of this source line.
 # BUMP RULE: raise this only in the PR that adapts the source to the new host
 # closure. Policy (2026-12-12): rolling is retired.
-DSH_VERSION='0.3.0-rc.1'
+DSH_VERSION='0.3.0-rc.2'
 printf '==> dsh closure: %s\n' "$DSH_VERSION"
 
 printf '==> building image %s (context: %s)\n' "$IMAGE" "$REPO_ROOT"

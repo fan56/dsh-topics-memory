@@ -45,7 +45,7 @@ jobs:
           # SUPPORTED must land in the SAME PR that adapts the source to the
           # new host closure (this workflow compiles, tests and boot-smokes
           # against it). Policy (2026-12-12): rolling is retired.
-          SUPPORTED='0.3.0-rc.1'
+          SUPPORTED='0.3.0-rc.2'
           DSH_VERSION="$SUPPORTED"
           # The install goes into a scratch prefix as the publish wave's OWN
           # closure: every @deepseek-ai/* range the resolved version declares
