@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.29.1 (2026-12-15)
+
+- **0.3.0-rc.2 wave**: devDependencies exact pins `0.3.0-rc.1` -> `0.3.0-rc.2` (17 entries); peer ranges unchanged; CI/release host pins, canary PIN and e2e DSH_VERSION moved to `0.3.0-rc.2`; `package-lock.json` regenerated against registry.npmjs.org for the rc.2 closure. Zero runtime/code changes.
+
 ## 0.29.0 (2026-12-15)
 
 - **Added: `go` jev backend (OpenCode Go)** — `jevBackend: go` routes the decision layer to `https://opencode.ai/inference/go/systemone/v1/systemone`, default model pinned at `jev-1.14` (matching dsh-orchestrator's go backend). Keys resolve in order: `OPENCODE_GO_API_KEY` env → dsh credentials service ref `OPENCODE_GO_API_KEY` (the same key dsh's opencode-go provider uses, read automatically) → explicit `JEV_KEYCHAIN`. The credentials seam is wired in `apply()` and resolved lazily per call, so an activation-timing gap or a missing/refusing credentials service falls through to the env/keychain path; a missing key still fails closed as `missing_key` before any network activity.
