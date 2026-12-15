@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.0 (2026-12-15)
+
+- **Added: `go` jev backend (OpenCode Go)** — `jevBackend: go` routes the decision layer to `https://opencode.ai/inference/go/systemone/v1/systemone`, default model pinned at `jev-1.14` (matching dsh-orchestrator's go backend). Keys resolve in order: `OPENCODE_GO_API_KEY` env → dsh credentials service ref `OPENCODE_GO_API_KEY` (the same key dsh's opencode-go provider uses, read automatically) → explicit `JEV_KEYCHAIN`. The credentials seam is wired in `apply()` and resolved lazily per call, so an activation-timing gap or a missing/refusing credentials service falls through to the env/keychain path; a missing key still fails closed as `missing_key` before any network activity.
+- `jevBackend` validation, `CONFIG_CHOICES`, TS types and `resolveBackend` include `go`; `/topics set jev-backend go` now works. README/README.zh/design doc updated with endpoint, model, key precedence and provisioning.
+- Tests: +6 (config enum/parse, go wire shape/auth/model, credentials-ref precedence and fallthrough, rejecting resolver containment, backend table pins).
+
 ## 0.27.1 (2026-11-29)
 
 - **Fixed: panel followed computed colors instead of the host's theme setting** — the desktop (macOS) frame paints `body` transparent (`html[data-platform='darwin'] body { background: transparent }`) so window vibrancy shows through, and an `rgba(0,0,0,0)` body misread as a dark host: light-mode desktops got a black panel. The panel now reads the host's actual theme preference — `<html data-ds-theme-source>` (`light` / `dark` / `system`, resolved via `prefers-color-scheme`) — and only falls back to opaque-ancestor surface sampling on hosts without the attribute. Reacts to setting changes and OS scheme flips live. (User-reported on desktop 0.27.0.)

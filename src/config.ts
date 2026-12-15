@@ -85,11 +85,12 @@ export const TopicsConfig = z.object({
    *  never calls out regardless — hard guard); the usage stats stop with it. */
   jevEnabled: z.boolean().default(false).volatile(),
   /** Decision backend: zen (free, opencode.ai) | native (typesafe
-   *  first-party) | openrouter (decisions protocol). */
+   *  first-party) | go (opencode-go gateway) | openrouter (decisions
+   *  protocol). */
   jevBackend: z.string().default('zen').volatile(),
   /** Pinned model id; '' = resolve the backend default at call time
    *  (distillProvider sentinel pattern): jev-1.13-free / jev-1.13.0 /
-   *  typesafe/jev-1.13 — an upgrade is a deliberate act. */
+   *  jev-1.14 / typesafe/jev-1.13 — an upgrade is a deliberate act. */
   jevModel: z.string().default('').volatile(),
   /** Single-request timeout in ms; one AbortSignal, NO retry (the calling
    *  lane's next cadence is the natural retry, fail-open hard-coded). */
@@ -164,7 +165,7 @@ export type TopicsConfigValue = {
    *  view only: optional in this TS view for compatibility; CONFIG_DEFAULTS
    *  supplies the runtime fallback on real hosts and bare harnesses. */
   jevEnabled?: boolean
-  jevBackend?: 'zen' | 'native' | 'openrouter'
+  jevBackend?: 'zen' | 'native' | 'go' | 'openrouter'
   jevModel?: string
   jevTimeoutMs?: number
   jevSecretFile?: string
@@ -227,7 +228,7 @@ export const CONFIG_CHOICES: Partial<Record<ConfigKey, readonly string[]>> = {
   injectMode: ['pointer', 'digest'],
   qualityLane: ['off', 'sampled', 'always'],
   consolidateCadence: ['off', 'daily', '3d', '7d'],
-  jevBackend: ['zen', 'native', 'openrouter'],
+  jevBackend: ['zen', 'native', 'go', 'openrouter'],
   embeddingProvider: ['', 'ollama'],
   packageMode: ['off', 'shadow', 'on'],
   lessonInject: ['off', 'shadow', 'on'],
@@ -303,8 +304,8 @@ export function parseConfigValue(key: ConfigKey, raw: string): boolean | number 
       return { error: `${key} 取值 on|off` }
     }
     case 'jevBackend': {
-      if (raw === 'zen' || raw === 'native' || raw === 'openrouter') return raw
-      return { error: 'jev-backend 取值 zen|native|openrouter' }
+      if (raw === 'zen' || raw === 'native' || raw === 'go' || raw === 'openrouter') return raw
+      return { error: 'jev-backend 取值 zen|native|go|openrouter' }
     }
     case 'topK':
     case 'perTopicBudget':

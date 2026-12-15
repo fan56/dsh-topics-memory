@@ -47,8 +47,8 @@ An optional decision layer on the asynchronous lanes, powered by a System One ty
 | Key | Default | Meaning |
 |---|---|---|
 | `jevEnabled` | `false` | Master switch (rollout: default off → shadow → opt-in per profile → default-on observation); `false` stops the stats too |
-| `jevBackend` | `zen` | `zen` (free) / `native` / `openrouter` |
-| `jevModel` | empty sentinel | Resolved per backend at call time: `jev-1.13-free` (zen) / `jev-1.13.0` (native) / `typesafe/jev-1.13` (openrouter) — pinned, never an alias |
+| `jevBackend` | `zen` | `zen` (free) / `native` / `go` (OpenCode Go) / `openrouter` |
+| `jevModel` | empty sentinel | Resolved per backend at call time: `jev-1.13-free` (zen) / `jev-1.13.0` (native) / `jev-1.14` (go) / `typesafe/jev-1.13` (openrouter) — pinned, never an alias |
 | `jevTimeoutMs` | `3000` | Per-request timeout; single `AbortSignal.timeout`, no retry (the lane's next cadence retries naturally) |
 | `jevSecretFile` | none | Path to an external secret list; loaded once at boot, re-read when the path is hot-changed |
 
@@ -58,6 +58,7 @@ An optional decision layer on the asynchronous lanes, powered by a System One ty
 |---|---|
 | `zen` (default, free) | `JEV_ZEN_API_KEY` env, or the macOS keychain service `opencode-zen-inference` (default fallback — zero config) |
 | `native` | `TYPESAFE_API_KEY` |
+| `go` | `OPENCODE_GO_API_KEY` env, or the dsh credentials service ref `OPENCODE_GO_API_KEY` (the same Go key dsh's opencode-go providers use — picked up automatically, no env block needed) |
 | `openrouter` | `OPENROUTER_API_KEY`; the keychain service `openrouter-inference` requires an explicit `JEV_KEYCHAIN` |
 
 dsh scrubs ambient `KEY|PASSWORD|SECRET|TOKEN` variables from plugin environments, so a key exported in your shell never reaches the plugin — pass it explicitly through the profile patch `env:` block, or keep it out of files entirely via the keychain (`JEV_KEYCHAIN` / zen's default service; neither matches the scrub rules):
@@ -71,6 +72,7 @@ dsh scrubs ambient `KEY|PASSWORD|SECRET|TOKEN` variables from plugin environment
       env:
         JEV_ZEN_API_KEY: !!js process.env.JEV_ZEN_API_KEY ?? ''
         # native:     TYPESAFE_API_KEY: !!js process.env.TYPESAFE_API_KEY ?? ''
+        # go:         OPENCODE_GO_API_KEY: !!js process.env.OPENCODE_GO_API_KEY ?? ''
         # openrouter: OPENROUTER_API_KEY: !!js process.env.OPENROUTER_API_KEY ?? ''
         #   plus JEV_KEYCHAIN: 'openrouter-inference'
         #   (zen needs no JEV_KEYCHAIN — with no env key it reads the
@@ -112,7 +114,7 @@ Real-payload benchmarks and in-sandbox runs — use them to pick `jevTimeoutMs`.
 | Threshold-sweep runs (Sept 25) | 20-question batch | 1760 ms avg | — | 8470 ms | 16 |
 | Live headless turns | 8-question batch, **concurrent with the main model streaming** | 327–5698 ms | — | 10619 ms | 3 |
 
-Readings that matter: the idle path sits comfortably under the 3000 ms default (≈2× headroom at p90), but a live turn's shadow call shares the network with the main model's streaming response — the 10.6 s outlier above was observed exactly there. A timeout is fail-open: the batch is dropped (slow-lane rerank falls back to the old LLM path), so a tight timeout costs shadow data, never correctness. Keep the 3000 ms default unless `decisions.jsonl` shows a persistent `timeout` share above ~5% (the 30-day summary in `/topics status` surfaces it); weak-network users can raise `jevTimeoutMs` freely. `zen` and `openrouter` are unmeasured here — after enabling, your own decisions.jsonl latency column is the ground truth for your network.
+Readings that matter: the idle path sits comfortably under the 3000 ms default (≈2× headroom at p90), but a live turn's shadow call shares the network with the main model's streaming response — the 10.6 s outlier above was observed exactly there. A timeout is fail-open: the batch is dropped (slow-lane rerank falls back to the old LLM path), so a tight timeout costs shadow data, never correctness. Keep the 3000 ms default unless `decisions.jsonl` shows a persistent `timeout` share above ~5% (the 30-day summary in `/topics status` surfaces it); weak-network users can raise `jevTimeoutMs` freely. `zen`, `go` and `openrouter` are unmeasured here — after enabling, your own decisions.jsonl latency column is the ground truth for your network.
 
 ## Quick start
 
@@ -204,8 +206,8 @@ First-time setup belongs to `/topics onboard`; day-to-day tuning is `/topics set
 | `zeroOpenDecay` | `false` | Zero-open decay: halve the retrieval score of zero-open high-frequency slugs before the threshold cut (see the section below) |
 | `pushDebounceSeconds` | `45` | GitHub-mode debounced push interval |
 | `jevEnabled` | `false` | System One decision layer master switch (experimental): `false` = zero behavior change — see the Jev decision layer section above |
-| `jevBackend` | `zen` | Decision endpoint: `zen` (free) / `native` / `openrouter` |
-| `jevModel` | empty (per backend: `jev-1.13-free` / `jev-1.13.0` / `typesafe/jev-1.13`) | Version-pinned decision model; upgrading is an explicit action |
+| `jevBackend` | `zen` | Decision endpoint: `zen` (free) / `native` / `go` (OpenCode Go) / `openrouter` |
+| `jevModel` | empty (per backend: `jev-1.13-free` / `jev-1.13.0` / `jev-1.14` / `typesafe/jev-1.13`) | Version-pinned decision model; upgrading is an explicit action |
 | `jevTimeoutMs` | `3000` | Per-request decision timeout; single attempt, no retry |
 | `jevSecretFile` | none | External secret list for the outbound secret gate; re-read when hot-changed |
 | `jevLayaFallback` | `false` | Local laya pace-maker: fire a parallel laya call on every jev request; its answer takes over (degraded, relative-ranking only) when the primary fails |
