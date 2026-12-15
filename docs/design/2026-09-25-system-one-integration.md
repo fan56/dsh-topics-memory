@@ -35,6 +35,7 @@
 |---|---|---|---|---|
 | `zen` | `https://opencode.ai/zen/v1/systemone` | systemone | `jev-1.13-free` | `JEV_ZEN_API_KEY` / 钥匙串 `opencode-zen-inference` |
 | `native` | `https://api.typesafe.ai/v1/systemone` | systemone | `jev-1.13.0` | `TYPESAFE_API_KEY` |
+| `go` | `https://opencode.ai/inference/go/systemone/v1/systemone` | systemone | `jev-1.14` | `OPENCODE_GO_API_KEY` env / dsh credentials 服务 ref `OPENCODE_GO_API_KEY`（先 env 后 credentials） |
 | `openrouter` | `https://openrouter.ai/api/alpha/decisions` | decisions | `typesafe/jev-1.13` | `OPENROUTER_API_KEY`（钥匙串 `openrouter-inference` 需显式 JEV_KEYCHAIN） |
 
 **双协议分叉**（对齐 dsh-jev-mcp `backends.mjs` 实证，实现为两个请求构造器）：
@@ -42,9 +43,9 @@
 - systemone（zen/native）：每问 `instructions` 必填；noul `criteria` 可选（给了必须双面）；score levels 可为结构化。
 - decisions（openrouter）：`instructions` 可选；**noul `criteria` 必填且必须双面 `{true, false}`**；score levels 仅字符串。本插件统一发双面 criteria + string levels，两类后端通吃。
 
-钥匙串默认回退**仅 zen 有**（对齐 dsh-jev-mcp server.mjs:156）；native/openrouter 走钥匙串需显式 `JEV_KEYCHAIN`。
+钥匙串默认回退**仅 zen 有**（对齐 dsh-jev-mcp server.mjs:156）；native/go/openrouter 走钥匙串需显式 `JEV_KEYCHAIN`。go 的 key 真实存放在 dsh credentials 服务（与 dsh 的 opencode-go provider 同一个 `OPENCODE_GO_API_KEY` ref），`apply()` 把该服务接进 key 解析链：env → credentials ref → 钥匙串。credentials 服务缺失、ref 不存在或读取抛错时静默回退下一条路径，不阻断请求。
 
-key 传递：dsh 清洗 ambient `KEY|PASSWORD|SECRET|TOKEN` 变量——key 必须走 profile patch `env:` 块显式透传或 JEV_KEYCHAIN 同款钥匙串机制；配置样板进 README（对齐 dsh-jev-mcp 文档惯例）。
+key 传递：dsh 清洗 ambient `KEY|PASSWORD|SECRET|TOKEN` 变量——key 必须走 profile patch `env:` 块显式透传、或 JEV_KEYCHAIN 同款钥匙串机制，或（仅 go）dsh credentials 服务的 `OPENCODE_GO_API_KEY` ref；配置样板进 README（对齐 dsh-jev-mcp 文档惯例）。
 
 ### 3.2 调用语义
 
@@ -77,9 +78,9 @@ key 传递：dsh 清洗 ambient `KEY|PASSWORD|SECRET|TOKEN` 变量——key 必�
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `jevEnabled` | `false` | default-off 总闸（灰度 T5）；false 时零行为变化。命名注：jev 前缀对齐 env 族（JEV_*）与兄弟仓（dsh-jev-mcp/zcode-jev-router），三后端皆服务 jev 系模型；"System One" 保留给概念层（标题/ADR） |
-| `jevBackend` | `zen` | `zen \| native \| openrouter` |
-| `jevModel` | `''` 哨兵（DEFAULTS 空串，调用时按 backend 解析，对齐 distillProvider 模式） | `jev-1.13-free` / `jev-1.13.0` / `typesafe/jev-1.13`（钉版本，升级是显式动作） |
+| `jevEnabled` | `false` | default-off 总闸（灰度 T5）；false 时零行为变化。命名注：jev 前缀对齐 env 族（JEV_*）与兄弟仓（dsh-jev-mcp/zcode-jev-router），各后端皆服务 jev 系模型；"System One" 保留给概念层（标题/ADR） |
+| `jevBackend` | `zen` | `zen \| native \| go \| openrouter` |
+| `jevModel` | `''` 哨兵（DEFAULTS 空串，调用时按 backend 解析，对齐 distillProvider 模式） | `jev-1.13-free` / `jev-1.13.0` / `jev-1.14` / `typesafe/jev-1.13`（钉版本，升级是显式动作） |
 | `jevTimeoutMs` | `3000` | 单请求超时 |
 | `jevSecretFile` | （无） | 外部 secret 清单路径；清单启动时一次性加载（对齐参照实现），volatile 热更换路径时**重读清单**（set 时重载） |
 
@@ -122,7 +123,7 @@ key 传递：dsh 清洗 ambient `KEY|PASSWORD|SECRET|TOKEN` 变量——key 必�
 **调用层**（每次 HTTP，一行）：
 
 ```json
-{"at":"…","lane":"slowlane-rerank|consolidate-prefilter|fastgate-shadow","backend":"zen|native|openrouter",
+{"at":"…","lane":"slowlane-rerank|consolidate-prefilter|fastgate-shadow","backend":"zen|native|go|openrouter",
  "model":"…","questionCount":6,"stateChars":1843,"latencyMs":448,
  "usage":{"input_tokens":2417,"output_tokens":108},
  "outcome":"ok|timeout|network|http_4xx|http_5xx|bad_json|secret_gate_blocked|missing_key",

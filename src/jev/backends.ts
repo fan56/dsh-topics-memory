@@ -9,7 +9,7 @@
  * @module jev/backends
  */
 
-export type JevBackendName = 'zen' | 'native' | 'openrouter'
+export type JevBackendName = 'zen' | 'native' | 'go' | 'openrouter'
 /** The local laya pace-maker writes its own call-layer rows; not a config
  *  backend (no entry in BACKENDS) — it rides jevAsk's overrides hook. */
 export type JevPaceMakerName = 'laya'
@@ -29,6 +29,9 @@ export interface JevBackend {
    *  is unset; native/openrouter expose a service for onboarding but still
    *  require an explicit JEV_KEYCHAIN (dsh-jev-mcp server.mjs parity). */
   readonly keychainByDefault: boolean
+  /** dsh credentials-service ref tried after the env var, before the
+   *  keychain (go keys live in the dsh credentials store). */
+  readonly credentialRef?: string
 }
 
 export const BACKENDS: Readonly<Record<JevBackendName, JevBackend>> = {
@@ -50,6 +53,16 @@ export const BACKENDS: Readonly<Record<JevBackendName, JevBackend>> = {
     keychainService: 'jev-typesafe',
     keychainByDefault: false,
   },
+  go: {
+    name: 'go',
+    family: 'systemone',
+    endpoint: 'https://opencode.ai/inference/go/systemone/v1/systemone',
+    defaultModel: 'jev-1.14',
+    keyEnv: 'OPENCODE_GO_API_KEY',
+    keychainService: 'opencode-go',
+    keychainByDefault: false,
+    credentialRef: 'OPENCODE_GO_API_KEY',
+  },
   openrouter: {
     name: 'openrouter',
     family: 'decisions',
@@ -64,6 +77,6 @@ export const BACKENDS: Readonly<Record<JevBackendName, JevBackend>> = {
 /** Resolve a config value to a backend; anything but a known name (bare
  *  harnesses, future drift) lands on the config default `zen`. */
 export function resolveBackend(name: string | undefined): JevBackend {
-  if (name === 'native' || name === 'openrouter') return BACKENDS[name]
+  if (name === 'native' || name === 'go' || name === 'openrouter') return BACKENDS[name]
   return BACKENDS.zen
 }

@@ -125,14 +125,32 @@ export async function keychainLookup(
   }
 }
 
-/** Resolve the API key for a backend: env var wins, then the keychain spec
- *  (explicit JEV_KEYCHAIN, or the backend default for zen only). */
+/** Optional host credentials-service hook (wired by index.ts apply()).
+ *  Returns the credential value for a ref, or undefined/'' when absent. */
+let credentialResolver: ((ref: string) => Promise<string | undefined>) | null = null
+
+export function setCredentialResolver(fn: ((ref: string) => Promise<string | undefined>) | null): void {
+  credentialResolver = typeof fn === 'function' ? fn : null
+}
+
+/** Resolve the API key for a backend: env var wins, then the dsh credentials
+ *  service ref (go keys live there), then the keychain spec (explicit
+ *  JEV_KEYCHAIN, or the backend default for zen only). */
 export async function resolveApiKey(
-  backend: { keyEnv: string; keychainService: string; keychainByDefault: boolean },
+  backend: { keyEnv: string; keychainService: string; keychainByDefault: boolean; credentialRef?: string },
   lookup: (spec: KeychainSpec) => Promise<string | null> = keychainLookup,
 ): Promise<string> {
   const envKey = process.env[backend.keyEnv] ?? ''
   if (envKey !== '') return envKey
+  const ref = backend.credentialRef ?? ''
+  if (ref !== '' && credentialResolver !== null) {
+    try {
+      const value = await credentialResolver(ref)
+      if (typeof value === 'string' && value.trim() !== '') return value.trim()
+    } catch {
+      // credentials service absent/refused: fall through to the keychain
+    }
+  }
   const explicit = process.env.JEV_KEYCHAIN?.trim() ?? ''
   const spec: KeychainSpec | null =
     explicit !== '' ? parseKeychainSpec(explicit) : backend.keychainByDefault ? { service: backend.keychainService } : null

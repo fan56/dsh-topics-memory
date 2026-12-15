@@ -47,8 +47,8 @@ https://github.com/user-attachments/assets/6e9b346d-2ec9-4148-ae62-7087797d3188
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `jevEnabled` | `false` | 总开关（灰度：default off → shadow → opt-in per profile → 默认开观察）；`false` 连统计一起停 |
-| `jevBackend` | `zen` | `zen`（免费）/ `native` / `openrouter` |
-| `jevModel` | 空串哨兵 | 调用时按 backend 解析：`jev-1.13-free`（zen）/ `jev-1.13.0`（native）/ `typesafe/jev-1.13`（openrouter）——钉版本号，永不指向别名 |
+| `jevBackend` | `zen` | `zen`（免费）/ `native` / `go`（OpenCode Go）/ `openrouter` |
+| `jevModel` | 空串哨兵 | 调用时按 backend 解析：`jev-1.13-free`（zen）/ `jev-1.13.0`（native）/ `jev-1.14`（go）/ `typesafe/jev-1.13`（openrouter）——钉版本号，永不指向别名 |
 | `jevTimeoutMs` | `3000` | 单请求超时；单发 `AbortSignal.timeout` 不重试（lane 的下一节拍自然重试） |
 | `jevSecretFile` | 无 | 外部 secret 清单路径；启动加载一次，热更换路径即重读 |
 
@@ -58,6 +58,7 @@ https://github.com/user-attachments/assets/6e9b346d-2ec9-4148-ae62-7087797d3188
 |---|---|
 | `zen`（默认，免费） | `JEV_ZEN_API_KEY` env，或 macOS 钥匙串服务 `opencode-zen-inference`（默认回退——零配置） |
 | `native` | `TYPESAFE_API_KEY` |
+| `go` | `OPENCODE_GO_API_KEY` env，或 dsh credentials 服务里的 ref `OPENCODE_GO_API_KEY`（与 dsh 的 opencode-go provider 同一个 Go key，自动读取，无需配置 env） |
 | `openrouter` | `OPENROUTER_API_KEY`；钥匙串服务 `openrouter-inference` 需显式 `JEV_KEYCHAIN` |
 
 dsh 会清洗插件环境里匹配 `KEY|PASSWORD|SECRET|TOKEN` 的 ambient 变量，shell 里 export 的 key 到不了插件——请走 profile patch 的 `env:` 块显式透传，或用钥匙串（`JEV_KEYCHAIN` / zen 默认服务；都不匹配清洗规则）完全避开文件落 key：
@@ -71,6 +72,7 @@ dsh 会清洗插件环境里匹配 `KEY|PASSWORD|SECRET|TOKEN` 的 ambient 变�
       env:
         JEV_ZEN_API_KEY: !!js process.env.JEV_ZEN_API_KEY ?? ''
         # native:     TYPESAFE_API_KEY: !!js process.env.TYPESAFE_API_KEY ?? ''
+        # go:         OPENCODE_GO_API_KEY: !!js process.env.OPENCODE_GO_API_KEY ?? ''
         # openrouter: OPENROUTER_API_KEY: !!js process.env.OPENROUTER_API_KEY ?? ''
         #   另加 JEV_KEYCHAIN: 'openrouter-inference'
         #   （zen 无需 JEV_KEYCHAIN——无 env key 时自动读默认钥匙串服务）
@@ -98,7 +100,7 @@ dsh 会清洗插件环境里匹配 `KEY|PASSWORD|SECRET|TOKEN` 的 ambient 变�
 | 阈值扫描（09-25） | 20 问批量 | 均值 1760 ms | — | 8470 ms | 16 |
 | 真机 headless 轮 | 8 问批量，**与主模型流式并发** | 327–5698 ms | — | 10619 ms | 3 |
 
-关键读数：空载路径远低于 3000 ms 默认线（p90 约 2× 余量）；但真机轮的 shadow 调用与主模型的流式响应共享网络——上表 10.6 s 离群值正是在这个位置观测到的。超时即 fail-open：该批数据丢弃（慢车道回退旧 LLM rerank），**紧超时损失的是 shadow 数据，不是正确性**。默认 3000 保持不变；除非 `decisions.jsonl` 显示 `timeout` 占比持续 >5%（`/topics status` 的 30 天摘要会露出），弱网用户可自行上调 `jevTimeoutMs`。`zen` 与 `openrouter` 本次未实测——开启后你自己 decisions.jsonl 的 latency 列就是你网络的真值。
+关键读数：空载路径远低于 3000 ms 默认线（p90 约 2× 余量）；但真机轮的 shadow 调用与主模型的流式响应共享网络——上表 10.6 s 离群值正是在这个位置观测到的。超时即 fail-open：该批数据丢弃（慢车道回退旧 LLM rerank），**紧超时损失的是 shadow 数据，不是正确性**。默认 3000 保持不变；除非 `decisions.jsonl` 显示 `timeout` 占比持续 >5%（`/topics status` 的 30 天摘要会露出），弱网用户可自行上调 `jevTimeoutMs`。`zen`、`go` 与 `openrouter` 本次未实测——开启后你自己 decisions.jsonl 的 latency 列就是你网络的真值。
 
 ## 工具与命令
 
@@ -190,8 +192,8 @@ dsh plugin --profile <name> remove @aiwayds/dsh-topics-memory
 | `zeroOpenDecay` | `false` | 零打开衰减：零打开高频 slug 的命中分在阈值裁剪前减半（见下方小节） |
 | `pushDebounceSeconds` | `45` | GitHub 模式去抖推送间隔 |
 | `jevEnabled` | `false` | System One 决策层总开关（实验）：`false` = 零行为变化——见上方「Jev 决策层」一节 |
-| `jevBackend` | `zen` | 决策端点：`zen`（免费）/ `native` / `openrouter` |
-| `jevModel` | 空（按 backend：`jev-1.13-free` / `jev-1.13.0` / `typesafe/jev-1.13`） | 版本钉定的决策模型；升级是显式动作 |
+| `jevBackend` | `zen` | 决策端点：`zen`（免费）/ `native` / `go`（OpenCode Go）/ `openrouter` |
+| `jevModel` | 空（按 backend：`jev-1.13-free` / `jev-1.13.0` / `jev-1.14` / `typesafe/jev-1.13`） | 版本钉定的决策模型；升级是显式动作 |
 | `jevTimeoutMs` | `3000` | 单次决策请求超时；单发不重试 |
 | `jevSecretFile` | 无 | 出网 secret gate 的外部清单路径；热更换路径即重读 |
 | `jevLayaFallback` | `false` | 本地 laya 陪跑：每次 jev 调用并发一路 laya 请求；laya 为纯遥测对照（不接管决策，真实负载排序一致率 0/14） |

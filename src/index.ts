@@ -54,6 +54,7 @@ import type { AskServiceResolver, AskServiceShape, LlmDirectoryResolver, LlmDire
 import { isDelegated } from './delegation.ts'
 import { runLegacySettingsImport, type LegacyImportLogger, type SettingsUpdateSeam } from './legacy-import.ts'
 import { registerPanelRpc } from './panel-rpc.ts'
+import { setCredentialResolver } from './jev/client.ts'
 
 export const name = 'dsh-topics-memory'
 
@@ -440,6 +441,22 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
   const store = new BundleStore(root)
   const sync = new Sync(store, () => ({ repo: cfgNow().repo, pushDebounceSeconds: cfgNow().pushDebounceSeconds }))
   const service = new TopicsService(store, cfgNow, sync)
+  // The go jev backend's key lives in dsh's credentials service refs; wire
+  // the resolver once so jev/client.ts can read it without the ctx.
+  try {
+    setCredentialResolver(async (ref) => {
+      const credentials = (ctx as { get?: (key: string) => unknown }).get?.('credentials') as
+        | { resolve?: (ref: string) => Promise<{ value?: unknown } | undefined> }
+        | undefined
+      const resolve = credentials?.resolve?.bind(credentials)
+      if (resolve === undefined) return undefined
+      const resolved = await resolve(ref)
+      const value = resolved?.value
+      return typeof value === 'string' && value !== '' ? value : undefined
+    })
+  } catch {
+    // bare harnesses without a credentials service: the keychain/env path remains
+  }
 
   // ---- Static teaching section (cache-safe: constant bytes every turn) ----
   ;(ctx as unknown as {

@@ -48,8 +48,9 @@ test('config: parseConfigValue jev-enabled on|off', () => {
 test('config: parseConfigValue jev-backend enum', () => {
   assert.equal(parseConfigValue('jevBackend', 'zen'), 'zen')
   assert.equal(parseConfigValue('jevBackend', 'native'), 'native')
+  assert.equal(parseConfigValue('jevBackend', 'go'), 'go')
   assert.equal(parseConfigValue('jevBackend', 'openrouter'), 'openrouter')
-  assert.deepEqual(parseConfigValue('jevBackend', 'auto'), { error: 'jev-backend 取值 zen|native|openrouter' })
+  assert.deepEqual(parseConfigValue('jevBackend', 'auto'), { error: 'jev-backend 取值 zen|native|go|openrouter' })
 })
 
 test('config: parseConfigValue jev-timeout-ms non-negative integer', () => {

@@ -11,11 +11,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-for (const k of ['TYPESAFE_API_KEY', 'JEV_ZEN_API_KEY', 'OPENROUTER_API_KEY', 'JEV_KEYCHAIN']) delete process.env[k]
+for (const k of ['TYPESAFE_API_KEY', 'JEV_ZEN_API_KEY', 'OPENCODE_GO_API_KEY', 'OPENROUTER_API_KEY', 'JEV_KEYCHAIN']) delete process.env[k]
 const tmpRoot = mkdtempSync(join(tmpdir(), 'topics-jev-client-'))
 process.env.DSH_TOPICS_HOME = tmpRoot
 
-const { jevAsk, parseKeychainSpec, keychainLookup, resolveApiKey, normalizeQuestions } = await import('../lib/jev/client.js')
+const { jevAsk, parseKeychainSpec, keychainLookup, resolveApiKey, normalizeQuestions, setCredentialResolver } = await import('../lib/jev/client.js')
 const { BACKENDS, resolveBackend } = await import('../lib/jev/backends.js')
 
 const ZEN_KEY = 'test-zen-key-0123456789abcdef'
@@ -157,6 +157,25 @@ test('client: openrouter decisions protocol — string levels pass, structured l
   } finally {
     s.restore()
     delete process.env.OPENROUTER_API_KEY
+  }
+})
+
+test('client: go backend — opencode-go endpoint, jev-1.14 default, OPENCODE_GO_API_KEY', async () => {
+  process.env.OPENCODE_GO_API_KEY = 'test-go-key'
+  const s = stubFetch(() => jsonResponse({ answers: { c1: { noul: 0.8 } }, usage: { input_tokens: 10, output_tokens: 2 } }))
+  try {
+    const r = await jevAsk({ state: 's', questions: BASE_QUESTIONS, config: { ...BASE_CONFIG, jevBackend: 'go' }, lane: 'slowlane-rerank' })
+    assert.equal(r.ok, true)
+    assert.equal(s.calls[0].url, 'https://opencode.ai/inference/go/systemone/v1/systemone')
+    assert.equal(JSON.parse(s.calls[0].init.body).model, 'jev-1.14')
+    assert.equal(s.calls[0].init.headers.authorization, 'Bearer test-go-key')
+    const row = lastDecisionRow()
+    assert.equal(row.backend, 'go')
+    assert.equal(row.model, 'jev-1.14')
+    assert.equal(row.outcome, 'ok')
+  } finally {
+    s.restore()
+    delete process.env.OPENCODE_GO_API_KEY
   }
 })
 
@@ -450,6 +469,51 @@ test('keychain: empty env value counts as absent', async () => {
   delete process.env.TYPESAFE_API_KEY
 })
 
+test('credentials: go resolves its key from the dsh credentials-service ref before the keychain', async () => {
+  const seen = []
+  setCredentialResolver(async (ref) => {
+    seen.push(ref)
+    return 'credentials-key'
+  })
+  try {
+    // no env key: the resolver supplies the key; no keychain lookup happens
+    const probes = []
+    assert.equal(await resolveApiKey(BACKENDS.go, async (spec) => (probes.push(spec), null)), 'credentials-key')
+    assert.deepEqual(seen, ['OPENCODE_GO_API_KEY'])
+    assert.deepEqual(probes, [])
+
+    // env still wins over the credentials service
+    process.env.OPENCODE_GO_API_KEY = 'env-key'
+    assert.equal(await resolveApiKey(BACKENDS.go, async () => null), 'env-key')
+    delete process.env.OPENCODE_GO_API_KEY
+
+    // a missing/blank credential falls through to the keychain path
+    setCredentialResolver(async () => '')
+    process.env.JEV_KEYCHAIN = 'my-svc'
+    const kc = []
+    assert.equal(await resolveApiKey(BACKENDS.go, async (spec) => (kc.push(spec), 'kc-key')), 'kc-key')
+    assert.deepEqual(kc, [{ service: 'my-svc' }])
+    delete process.env.JEV_KEYCHAIN
+  } finally {
+    setCredentialResolver(null)
+    delete process.env.OPENCODE_GO_API_KEY
+    delete process.env.JEV_KEYCHAIN
+  }
+})
+
+test('credentials: a rejecting resolver is contained and the backend keychain path still runs', async () => {
+  setCredentialResolver(async () => {
+    throw new Error('service unavailable')
+  })
+  try {
+    process.env.JEV_KEYCHAIN = 'my-svc'
+    assert.equal(await resolveApiKey(BACKENDS.go, async () => 'kc-key'), 'kc-key')
+  } finally {
+    setCredentialResolver(null)
+    delete process.env.JEV_KEYCHAIN
+  }
+})
+
 // ---- normalization + backend table units ----
 
 test('normalize: rejects empty questions, unknown types, missing instructions', () => {
@@ -469,6 +533,12 @@ test('backends: table matches the design §3.1 pins', () => {
   assert.equal(BACKENDS.native.defaultModel, 'jev-1.13.0')
   assert.equal(BACKENDS.native.keyEnv, 'TYPESAFE_API_KEY')
   assert.equal(BACKENDS.native.keychainByDefault, false)
+  assert.equal(BACKENDS.go.endpoint, 'https://opencode.ai/inference/go/systemone/v1/systemone')
+  assert.equal(BACKENDS.go.family, 'systemone')
+  assert.equal(BACKENDS.go.defaultModel, 'jev-1.14')
+  assert.equal(BACKENDS.go.keyEnv, 'OPENCODE_GO_API_KEY')
+  assert.equal(BACKENDS.go.credentialRef, 'OPENCODE_GO_API_KEY')
+  assert.equal(resolveBackend('go'), BACKENDS.go)
   assert.equal(BACKENDS.openrouter.endpoint, 'https://openrouter.ai/api/alpha/decisions')
   assert.equal(BACKENDS.openrouter.family, 'decisions')
   assert.equal(BACKENDS.openrouter.defaultModel, 'typesafe/jev-1.13')
