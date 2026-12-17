@@ -318,6 +318,7 @@ async function renderStats(service: TopicsService): Promise<string> {
   const opens = await service.store.readOpenRecords()
   const panel = aggregateOpenPanel(records, opens)
   lines.push(`| open rate | ${(panel.openRate * 100).toFixed(1)}%（${panel.opensInWindow} 个被打开指针 / ${panel.pointerEntries} 条注入指针） |`)
+  lines.push(`| open rate（按 slug） | ${(panel.slugOpenRate * 100).toFixed(1)}%（${panel.opensInWindow} 个被打开 slug / ${panel.distinctSlugs} 个注入 slug） |`)
   const echoedCount = records.reduce((acc, r) => acc + (r.echoed?.length ?? 0), 0)
   if (echoedCount > 0) {
     lines.push(`| 回声抑制 | ${echoedCount} 次（本会话蒸馏出的 topic 不回注） |`)
@@ -346,10 +347,12 @@ async function renderStats(service: TopicsService): Promise<string> {
   }
   lines.push('', panel.hasSourceData ? `打开来源：pointer ${panel.pointerOpens} / search ${panel.searchOpens}` : '打开来源：暂无来源数据（需新版本 open 记录）')
   if (panel.pointerEntries > 0) {
-    lines.push('', '| 分桶 | 指针 | 打开率 |', '| --- | --- | --- |')
+    lines.push('', '| 分桶 | 指针 | slug | 打开 slug | 打开率 |', '| --- | --- | --- | --- | --- |')
     for (const b of panel.bands) {
-      lines.push(`| ${b.label} | ${b.pointers} | ${b.pointers === 0 ? '—' : `${(b.openRate * 100).toFixed(1)}%`} |`)
+      lines.push(`| ${b.label} | ${b.pointers} | ${b.slugs} | ${b.openedSlugs} | ${b.slugs === 0 ? '—' : `${(b.openRate * 100).toFixed(1)}%`} |`)
     }
+    const unscored = panel.unscoredSlugs > 0 ? `，另有 ${panel.unscoredSlugs} 个 slug 的命中无分数未进桶` : ''
+    lines.push('', `注：按每个 slug 在窗口内的最高分归桶（一个 slug 只进一个桶；${panel.distinctSlugs} 个注入 slug = 各桶之和${unscored}）。\`指针\` 列只是该桶的量，不是分母——所以桶内打开率与上表「按 slug」同口径，与「open rate」不同分母。`)
   }
   if (stats.nearMissHistogram.length > 0) {
     lines.push(
