@@ -9,6 +9,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import * as okf from './okf.ts'
 import { searchTopics, scoreTopic, passesGate, tokenize, sanitizeQuery, loadEmbeddingIndex, rerankNearFloor, ensureIndexFresh, saveEmbeddingIndex, type EmbeddingIndex, type RetrievableTopic, type RetrievalConfig, type SearchOutcome, type ScoredTopic } from './retrieval.ts'
 import { assembleInjection, assemblePointer, assemblePackage, lessonEntryText, lessonSourceTag, POINTER_PER_TOPIC, POINTER_TOTAL, type AssembleResult, type DigestInput, type LessonPointerInput, type PackageCandidate, type PackageInput, type PackageResult, type SlowPointerInput } from './digest.ts'
@@ -16,7 +17,7 @@ import { embedTexts, embedQuerySync, embedderWith, resolveEmbedModel } from './e
 import { currentWorkspaceId, resolveBundleRoot } from './paths.ts'
 import type { BundleStore, Observation, SaveResult } from './store.ts'
 import type { TopicsConfigValue } from './config.ts'
-import { aggregateStats, querySample, aggregateUsage, aggregateZeroOpen, ZERO_OPEN_TAIL, USAGE_WINDOW_DAYS, attributeOpen, OPEN_ATTRIBUTION_TAIL, type AggregateStats, type InjectionRecord, type OpenRecord, type QueryBuildShape, type ShadowVerdict, type SlowItem, type SlowOutcome, type UsageSignal } from './ilog.ts'
+import { aggregateStats, querySample, aggregateUsage, aggregateZeroOpen, ZERO_OPEN_TAIL, USAGE_WINDOW_DAYS, attributeOpen, stampRenderedPointers, OPEN_ATTRIBUTION_TAIL, type AggregateStats, type InjectionRecord, type OpenAttribution, type OpenRecord, type QueryBuildShape, type ShadowVerdict, type SlowItem, type SlowOutcome, type UsageSignal } from './ilog.ts'
 import { recordPipelineEvent } from './pipeline-events.ts'
 import { fileHistory, fileAtRev } from './git.ts'
 import type { Sync } from './sync.ts'
@@ -480,6 +481,7 @@ export class TopicsService {
           })
     const record: InjectionRecord = {
       at: new Date().toISOString(),
+      injectionId: randomUUID(),
       queryTokenCount: tokenize(query).length,
       querySample: querySample(query),
       rosterSize: outcome.rosterSize,
@@ -491,6 +493,7 @@ export class TopicsService {
     if (sessionId !== undefined) record.sessionId = sessionId
     if (injection.text === '' && outcome.hits.length > 0) record.why = 'below-budget-or-dropped'
     if (inclusionDropped(injection)) record.dropped = injection.dropped
+    stampRenderedPointers(record)
     await this.store.appendInjectionRecord(record)
     return { outcome, injection, recorded: true }
   }
@@ -825,6 +828,7 @@ export class TopicsService {
         : []
     const record: InjectionRecord = {
       at: new Date().toISOString(),
+      injectionId: randomUUID(),
       queryTokenCount: tokenize(effectiveQuery).length,
       querySample: querySample(effectiveQuery),
       rosterSize: outcome.rosterSize,
@@ -919,6 +923,7 @@ export class TopicsService {
     }
     if (slowExpired !== undefined && injection.text === '') record.lane = 'slow'
     if (injection.dropped.length > 0) record.dropped = [...(record.dropped ?? []), ...injection.dropped]
+    stampRenderedPointers(record)
     void this.store.appendInjectionRecord(record).catch(() => undefined)
     return { text: injection.text, outcome, deduped, echoed, included: injection.included, slowIncluded, lessonIncluded }
   }
@@ -994,7 +999,7 @@ export class TopicsService {
    * attribution window. Read failures degrade to 'search' — attribution is
    * telemetry, never a blocker.
    */
-  private async attributeOpen(slug: string, sessionId: string | undefined, nowMs: number): Promise<{ source: 'pointer' | 'search'; score?: number; sinceInjectionMs?: number }> {
+  private async attributeOpen(slug: string, sessionId: string | undefined, nowMs: number): Promise<OpenAttribution> {
     if (sessionId === undefined) return { source: 'search' }
     const tail = await this.store.readInjectionRecords(OPEN_ATTRIBUTION_TAIL).catch(() => [])
     return attributeOpen(tail, slug, sessionId, nowMs)

@@ -25,6 +25,8 @@ export interface QueryBuildShape {
 export interface SlowItem {
   slug: string
   why: string
+  /** 0-based position among the round's rendered pointers (write-time stamp). */
+  position?: number
 }
 
 /**
@@ -37,12 +39,29 @@ export type SlowOutcome = 'no-run' | 'no-claim' | 'no-candidates' | 'llm-error' 
 
 export interface InjectionRecord {
   at: string
+  /** Correlation id for this round; a pointer open carries it back as
+   *  `injectionId` so an open can be joined to the exact injection. */
+  injectionId?: string
   sessionId?: string
   /** Query shape: token count and a bounded sample (features, not content). */
   queryTokenCount: number
   querySample?: string
   rosterSize: number
-  hits: { slug: string; score: number; reasons: string[]; viaGraph: boolean; strong?: boolean; bodyHits?: number }[]
+  hits: {
+    slug: string
+    score: number
+    reasons: string[]
+    viaGraph: boolean
+    strong?: boolean
+    bodyHits?: number
+    /** Write-time truth: this hit's pointer was rendered into the injected
+     *  text (false when the round injected nothing, or the hit was
+     *  deduped/echoed/dropped). Absent on records that predate the stamp —
+     *  readers must fall back to renderedPointers(). */
+    rendered?: boolean
+    /** 0-based position among the round's rendered pointers (fast, then slow). */
+    position?: number
+  }[]
   nearMisses: { slug: string; score: number; reasons?: string[] }[]
   injected: boolean
   why?: string
@@ -100,10 +119,21 @@ export interface OpenRecord {
   sessionId?: string
   /** Attribution: opened off an injected pointer, or off a topic_search hit. */
   source?: 'pointer' | 'search'
+  /** The injected round that delivered the pointer (pointer source only). */
+  injectionId?: string
   /** Retrieval score of the matched injection hit (source='pointer' only). */
   score?: number
   /** open time − the matched injection record's at, in ms (source='pointer' only). */
   sinceInjectionMs?: number
+}
+
+/** Result of attributing one topic_open to its injection (or to search). */
+export interface OpenAttribution {
+  source: 'pointer' | 'search'
+  score?: number
+  sinceInjectionMs?: number
+  /** The record that delivered the pointer, when it carries an id. */
+  injectionId?: string
 }
 
 export interface AggregateStats {
@@ -134,15 +164,13 @@ export function aggregateStats(records: readonly InjectionRecord[]): AggregateSt
       budgetSamples += 1
       budgetSum += r.usedTokens
     }
-    // topTopics feeds 「Top-N 被注入 Topic」— deduped/echoed hits were NOT
-    // injected, so they must not inflate the per-slug injection counts.
+    // topTopics feeds 「Top-N 被注入 Topic」— use the one rendered-pointers
+    // definition so deduped/echoed/dropped hits AND rounds that injected
+    // nothing (injected:false) never inflate the per-slug injection counts.
     // Retrieval-shape metrics above (hits/rounds, zero-hit rounds) keep
     // counting raw hits.
-    const deduped = r.deduped === undefined ? undefined : new Set(r.deduped)
-    const echoed = r.echoed === undefined ? undefined : new Set(r.echoed)
-    for (const h of r.hits) {
-      if (deduped?.has(h.slug) || echoed?.has(h.slug)) continue
-      topicCounts.set(h.slug, (topicCounts.get(h.slug) ?? 0) + 1)
+    for (const p of renderedPointers(r)) {
+      topicCounts.set(p.slug, (topicCounts.get(p.slug) ?? 0) + 1)
     }
     for (const nm of r.nearMisses) {
       const bucket = nmBucket(nm.score)
@@ -265,18 +293,25 @@ export function attributeOpen(
   slug: string,
   sessionId: string | undefined,
   nowMs: number,
-): { source: 'pointer' | 'search'; score?: number; sinceInjectionMs?: number } {
+): OpenAttribution {
   if (sessionId === undefined) return { source: 'search' }
   for (let i = injections.length - 1; i >= 0; i -= 1) {
     const record = injections[i]
     if (record.sessionId !== sessionId) continue
+    // injected:false means no injected text this round — the model saw no
+    // pointer, even when retrieval had hits. Never attribute an open to it.
+    if (record.injected !== true) continue
     const atMs = Date.parse(record.at)
     if (!Number.isFinite(atMs) || nowMs - atMs > OPEN_ATTRIBUTION_WINDOW_MS) continue
     const sinceInjectionMs = Math.max(0, nowMs - atMs)
     const suppressed = new Set<string>([...(record.echoed ?? []), ...(record.dropped ?? []).map((d) => d.slug)])
     const hit = record.hits.find((h) => h.slug === slug && !suppressed.has(h.slug))
-    if (hit !== undefined) return { source: 'pointer', score: hit.score, sinceInjectionMs }
-    if ((record.slow ?? []).some((s) => s.slug === slug)) return { source: 'pointer', sinceInjectionMs }
+    if (hit !== undefined) {
+      return { source: 'pointer', score: hit.score, sinceInjectionMs, ...(record.injectionId !== undefined ? { injectionId: record.injectionId } : {}) }
+    }
+    if ((record.slow ?? []).some((s) => s.slug === slug)) {
+      return { source: 'pointer', sinceInjectionMs, ...(record.injectionId !== undefined ? { injectionId: record.injectionId } : {}) }
+    }
   }
   return { source: 'search' }
 }
@@ -307,6 +342,11 @@ export const ZERO_OPEN_TAIL = 500
  * no lexical score. Shared by the stats panel and the zero-open rule.
  */
 export function renderedPointers(record: InjectionRecord): { slug: string; score?: number }[] {
+  // `injected` is the final word: an injected:false round assembled no text
+  // (`service.ts`: injected = injection.text !== ''), so its hits were never
+  // seen by the model. Guarding here fixes every caller at once — the stats
+  // panel, the zero-open list, the decay and the usage votes.
+  if (record.injected !== true) return []
   const excluded = new Set<string>([
     ...(record.deduped ?? []),
     ...(record.echoed ?? []),
@@ -325,6 +365,28 @@ export function renderedPointers(record: InjectionRecord): { slug: string; score
     out.push({ slug: s.slug })
   }
   return out
+}
+
+/**
+ * Write-time per-hit attribution, called on a fresh InjectionRecord before it
+ * is appended: `rendered` marks hits whose pointer truly entered the injected
+ * text and `position` is the 0-based delivery index (fast hits, then slow
+ * pointers). Persisting the derivation means later readers no longer have to
+ * reconstruct it from the deduped/echoed/dropped exclusion lists. Old records
+ * lack both fields; `renderedPointers()` stays the shared fallback.
+ */
+export function stampRenderedPointers(record: InjectionRecord): void {
+  const order = renderedPointers(record)
+  const posBySlug = new Map(order.map((p, i) => [p.slug, i]))
+  for (const h of record.hits) {
+    const pos = posBySlug.get(h.slug)
+    h.rendered = pos !== undefined
+    if (pos !== undefined) h.position = pos
+  }
+  for (const s of record.slow ?? []) {
+    const pos = posBySlug.get(s.slug)
+    if (pos !== undefined) s.position = pos
+  }
 }
 
 /**
