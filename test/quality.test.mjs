@@ -259,7 +259,7 @@ test('retrieveSync: slow delivery merges, shadows, and logs the lane family', as
   assert.notEqual(rec, undefined)
   assert.equal(rec.injected, true)
   assert.ok(rec.computedAt !== undefined && rec.consumedAt !== undefined)
-  assert.deepEqual(rec.slow, [{ slug: 'echo-marker-qx7qz', why: '回指上一轮的 echo marker 工作' }])
+  assert.deepEqual(rec.slow, [{ slug: 'echo-marker-qx7qz', why: '回指上一轮的 echo marker 工作', position: 0 }])
   assert.deepEqual(rec.queryBuild, { rawChars: 120, keptChars: 16, stripped: ['粘贴的日志'] })
   assert.equal(rec.slowModel, 'p/m')
   assert.equal(rec.slowMs, 1234)

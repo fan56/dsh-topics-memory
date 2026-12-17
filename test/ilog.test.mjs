@@ -117,7 +117,7 @@ test('aggregateUsage: vote weights, window, exclusions', () => {
 })
 
 // ---- open-source attribution + injection-vs-open panel (v5) ----
-import { attributeOpen, aggregateOpenPanel, aggregateZeroOpen, renderedPointers, OPEN_ATTRIBUTION_WINDOW_MS, ZERO_OPEN_WINDOW_DAYS } from '../lib/ilog.js'
+import { attributeOpen, aggregateOpenPanel, aggregateZeroOpen, renderedPointers, stampRenderedPointers, OPEN_ATTRIBUTION_WINDOW_MS, ZERO_OPEN_WINDOW_DAYS } from '../lib/ilog.js'
 
 const ATTR_NOW = Date.parse('2026-10-08T12:00:00Z')
 const h = (n) => 3_600_000 * n
@@ -372,4 +372,93 @@ test('aggregateOpenPanel: zero-open list is window-scoped, per-topic table stays
   const stale = panel.topics.find((t) => t.slug === 'stale-hot')
   assert.equal(stale.injections, 6, 'per-topic row counts the whole fed window')
   assert.equal(stale.opens, 0)
+})
+
+// ---- injected:false never rendered (the phantom-pointer stats fix) ----
+
+test('renderedPointers: an injected:false round renders nothing', () => {
+  const ghost = arec({
+    injected: false,
+    why: 'below-budget-or-dropped',
+    hits: [{ slug: 'ghost', score: 2.5, reasons: ['triggers:1.00'], viaGraph: false }],
+  })
+  assert.deepEqual(renderedPointers(ghost), [], 'no injected text → the model saw no pointer')
+  const real = arec({ hits: [{ slug: 'real', score: 1.2, reasons: [], viaGraph: false }] })
+  assert.deepEqual(renderedPointers(real), [{ slug: 'real', score: 1.2 }])
+})
+
+test('aggregateStats: injected:false and dropped hits stay out of topTopics', () => {
+  const records = [
+    arec({ hits: [{ slug: 'ghost', score: 2.5, reasons: [], viaGraph: false }], injected: false, why: 'below-budget-or-dropped' }),
+    arec({ hits: [{ slug: 'dropped', score: 2.4, reasons: [], viaGraph: false }], dropped: [{ slug: 'dropped', reason: 'budget' }] }),
+    arec({ hits: [{ slug: 'kept', score: 1.5, reasons: [], viaGraph: false }] }),
+  ]
+  const s = aggregateStats(records)
+  assert.deepEqual(s.topTopics, [{ slug: 'kept', count: 1 }])
+  // Retrieval-shape metrics still describe raw hits (3 hits in 3 rounds).
+  assert.equal(s.avgHitsPerRound, 1)
+})
+
+test('aggregateZeroOpen: injected:false rounds do not count toward the threshold', () => {
+  const ghosts = [0, 1, 2, 3, 4].map((k) =>
+    zorec('ghost', ATTR_NOW - k * 60_000, { injected: false, why: 'below-budget-or-dropped' }),
+  )
+  assert.equal(aggregateZeroOpen(ghosts, [], ATTR_NOW).has('ghost'), false)
+})
+
+test('aggregateOpenPanel: injected:false hits do not enter the denominator', () => {
+  const ghost = arec({ injected: false, why: 'below-budget-or-dropped', hits: [{ slug: 'ghost', score: 2.5, reasons: [], viaGraph: false }] })
+  const real = arec({ hits: [{ slug: 'real', score: 1.2, reasons: [], viaGraph: false }] })
+  const panel = aggregateOpenPanel([ghost, real], [orec(new Date(ATTR_NOW).toISOString(), 'ghost', { source: 'pointer', score: 2.5 })])
+  assert.equal(panel.pointerEntries, 1)
+  assert.deepEqual(panel.topics.map((t) => t.slug), ['real'])
+  assert.equal(panel.opensInWindow, 0, 'an open of a never-rendered ghost cannot count')
+})
+
+test('attributeOpen: an injected:false round never attributes a pointer open', () => {
+  const ghost = [arec({ injected: false, hits: [{ slug: 'alpha', score: 2.5, reasons: [], viaGraph: false }] })]
+  const r = attributeOpen(ghost, 'alpha', 's1', ATTR_NOW)
+  assert.equal(r.source, 'search')
+  assert.equal('score' in r, false)
+})
+
+test('attributeOpen: carries the matched record injectionId (hit and slow branches)', () => {
+  const viaHit = arec({ injectionId: 'inj-1', hits: [{ slug: 'alpha', score: 0.9, reasons: [], viaGraph: false }] })
+  assert.equal(attributeOpen([viaHit], 'alpha', 's1', ATTR_NOW).injectionId, 'inj-1')
+  const viaSlow = arec({ injectionId: 'inj-2', hits: [], slow: [{ slug: 'alpha', why: 'w' }] })
+  assert.equal(attributeOpen([viaSlow], 'alpha', 's1', ATTR_NOW).injectionId, 'inj-2')
+  const legacy = arec({ hits: [{ slug: 'alpha', score: 0.9, reasons: [], viaGraph: false }] })
+  assert.equal('injectionId' in attributeOpen([legacy], 'alpha', 's1', ATTR_NOW), false)
+})
+
+test('stampRenderedPointers: rendered flag + delivery position (fast then slow)', () => {
+  const r = arec({
+    sessionId: undefined,
+    hits: [
+      { slug: 'a', score: 0.4, reasons: [], viaGraph: false },
+      { slug: 'b', score: 0.5, reasons: [], viaGraph: false },
+      { slug: 'c', score: 0.6, reasons: [], viaGraph: false },
+    ],
+    deduped: ['b'],
+    dropped: [{ slug: 'c', reason: 'budget' }],
+    slow: [{ slug: 'd', why: 'w' }],
+  })
+  stampRenderedPointers(r)
+  assert.deepEqual(r.hits.map((h) => [h.slug, h.rendered, h.position ?? null]), [
+    ['a', true, 0],
+    ['b', false, null],
+    ['c', false, null],
+  ])
+  assert.equal(r.slow[0].position, 1)
+})
+
+test('stampRenderedPointers: an injected:false record stamps every hit as not rendered', () => {
+  const r = arec({
+    injected: false,
+    why: 'below-budget-or-dropped',
+    hits: [{ slug: 'ghost', score: 2.5, reasons: [], viaGraph: false }],
+  })
+  stampRenderedPointers(r)
+  assert.equal(r.hits[0].rendered, false)
+  assert.equal('position' in r.hits[0], false)
 })

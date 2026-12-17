@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.30.0 (2026-12-17)
+
+- **Fixed: phantom pointers in the injection stats.** `renderedPointers()` never checked `record.injected`, so a round that injected nothing (`injected:false`, `why:below-budget-or-dropped`, no `dropped[]`) still fed its hits into `/topics stats`: the 12-14→17 snapshot counted 37 hits / 11 slugs in `pointerEntries` (550 → 513 corrected), the zero-open list, the `zeroOpenDecay` votes and the Top-N injection counts — `dsh-aiops-…` was its #1 with 15 phantom hits and had never been rendered. `renderedPointers()` now returns `[]` for `injected !== true` (fixes every caller at once); `aggregateStats.topTopics` uses the same rendered-pointers definition (dropped hits included in the exclusion); `attributeOpen()` never attributes a pointer open to an injected:false round. Corrected snapshot figure: `31 / 513 = 6.04%` (was `31 / 550 = 5.64%`).
+- **Added: per-hit rendered attribution + injection ids.** New injection records stamp `hits[].rendered` (was this hit's pointer truly rendered?) and `hits[].position` (0-based delivery order, fast then slow; slow items get `position` too) plus a round-level `injectionId`; a pointer open carries it back as `opens[].injectionId` (via `attributeOpen()`). Older records stay valid — all fields optional, `renderedPointers()` remains the fallback for records without the stamp.
+- Tests: +8 ilog tests (injected:false guards for renderedPointers / aggregateStats / aggregateZeroOpen / aggregateOpenPanel / attributeOpen; stamp + position; injectionId attribution).
+
 ## 0.29.1 (2026-12-15)
 
 - **0.3.0-rc.2 wave**: devDependencies exact pins `0.3.0-rc.1` -> `0.3.0-rc.2` (17 entries); peer ranges unchanged; CI/release host pins, canary PIN and e2e DSH_VERSION moved to `0.3.0-rc.2`; `package-lock.json` regenerated against registry.npmjs.org for the rc.2 closure. Zero runtime/code changes.
