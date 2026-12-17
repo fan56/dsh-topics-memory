@@ -283,16 +283,44 @@ test('aggregateOpenPanel: source split + score bands', () => {
   ]
   const panel = aggregateOpenPanel(injections, opens)
   assert.equal(panel.pointerEntries, 8)
+  assert.equal(panel.distinctSlugs, 8)
+  assert.equal(panel.opensInWindow, 2) // a (pointer) + c (legacy: not search)
+  assert.equal(panel.slugOpenRate, 0.25)
   assert.equal(panel.hasSourceData, true)
   assert.equal(panel.pointerOpens, 2)
   assert.equal(panel.searchOpens, 1)
   const byLabel = new Map(panel.bands.map((b) => [b.label, b]))
   assert.deepEqual(panel.bands.map((b) => b.label), ['[0.3,0.5)', '[0.5,1)', '[1,2)', '[2,5)', '[5,∞)'])
-  assert.deepEqual(byLabel.get('[0.3,0.5)'), { label: '[0.3,0.5)', pointers: 1, opens: 2, openRate: 1 }, 'search/legacy opens do not enter band numerators; rate capped at 1')
-  assert.deepEqual(byLabel.get('[0.5,1)'), { label: '[0.5,1)', pointers: 2, opens: 0, openRate: 0 })
-  assert.deepEqual(byLabel.get('[1,2)'), { label: '[1,2)', pointers: 1, opens: 0, openRate: 0 })
-  assert.deepEqual(byLabel.get('[2,5)'), { label: '[2,5)', pointers: 1, opens: 0, openRate: 0 })
-  assert.deepEqual(byLabel.get('[5,∞)'), { label: '[5,∞)', pointers: 2, opens: 0, openRate: 0 })
+  // Bands are per SLUG (highest rendered score wins): a+b+c+d+e+f+g = 7 slugs
+  // carry a score inside a band; h (0.25) sits below band 0, so it shows up
+  // only in the entry columns, exactly as before.
+  assert.deepEqual(byLabel.get('[0.3,0.5)'), { label: '[0.3,0.5)', pointers: 1, slugs: 1, openedSlugs: 1, openRate: 1 })
+  assert.deepEqual(byLabel.get('[0.5,1)'), { label: '[0.5,1)', pointers: 2, slugs: 2, openedSlugs: 1, openRate: 0.5 }, 'c opened via a legacy record (no source field) — still a pointer-family open')
+  assert.deepEqual(byLabel.get('[1,2)'), { label: '[1,2)', pointers: 1, slugs: 1, openedSlugs: 0, openRate: 0 })
+  assert.deepEqual(byLabel.get('[2,5)'), { label: '[2,5)', pointers: 1, slugs: 1, openedSlugs: 0, openRate: 0 })
+  assert.deepEqual(byLabel.get('[5,∞)'), { label: '[5,∞)', pointers: 2, slugs: 2, openedSlugs: 0, openRate: 0 })
+})
+
+test('aggregateOpenPanel: a slug lands in one band only (highest rendered score wins)', () => {
+  // The pathological shape the old per-open band numerator produced: one
+  // low-score topic injected 20 times and opened once showed 100% for its
+  // band. Per-slug attribution keeps the band rate a share of topics.
+  const hits = Array.from({ length: 20 }, (_, i) => ({ slug: 'chatter', score: 0.35, reasons: [], viaGraph: false }))
+  const injections = [
+    ...Array.from({ length: 20 }, (_, i) => arec({ at: `2026-10-08T10:${String(i).padStart(2, '0')}:00Z`, sessionId: undefined, hits })),
+    // Same slug also surfaces high once: it belongs to [2,5), not [0.3,0.5).
+    arec({ at: '2026-10-08T11:00:00Z', sessionId: undefined, hits: [{ slug: 'chatter', score: 3, reasons: [], viaGraph: false }] }),
+    // No score at all: rendered, counted in distinctSlugs, but no band.
+    arec({ at: '2026-10-08T11:05:00Z', sessionId: undefined, hits: [{ slug: 'unscored', reasons: [], viaGraph: false }] }),
+  ]
+  const opens = [orec('2026-10-08T11:30:00Z', 'chatter', { source: 'pointer', score: 0.35 })]
+  const panel = aggregateOpenPanel(injections, opens)
+  const byLabel = new Map(panel.bands.map((b) => [b.label, b]))
+  assert.equal(panel.distinctSlugs, 2)
+  assert.equal(panel.unscoredSlugs, 1)
+  assert.equal(panel.slugOpenRate, 0.5)
+  assert.deepEqual(byLabel.get('[0.3,0.5)'), { label: '[0.3,0.5)', pointers: 20, slugs: 0, openedSlugs: 0, openRate: 0 })
+  assert.deepEqual(byLabel.get('[2,5)'), { label: '[2,5)', pointers: 1, slugs: 1, openedSlugs: 1, openRate: 1 })
 })
 
 test('aggregateOpenPanel: legacy opens only — placeholder signal, no crash', () => {

@@ -433,10 +433,20 @@ export interface OpenTopicRow {
 
 export interface OpenBandRow {
   label: string
-  /** Rendered fast pointers whose hit score falls in this band. */
+
+  /** Rendered pointer entries whose hit score falls in this band (volume,
+   *  not the rate denominator — a heavily injected slug would otherwise
+   *  dominate the bucket). */
   pointers: number
-  /** Pointer-sourced opens whose attributed score falls in this band. */
-  opens: number
+  /** DISTINCT slugs assigned to this band by their highest rendered score
+   *  in the window: one band per slug, so the column sums to
+   *  OpenPanelStats.distinctSlugs. */
+  slugs: number
+  /** Of those slugs, the ones opened in-window from a pointer — the same
+   *  numerator the header's slug rate uses. */
+  openedSlugs: number
+  /** openedSlugs / slugs. Comparable with the header's slug rate; NOT with
+   *  its entry rate (different denominator by design). */
   openRate: number
 }
 
@@ -446,6 +456,14 @@ export interface OpenPanelStats {
   /** DISTINCT slugs from the window's rendered set with an in-window open
    *  (search-sourced and never-rendered slugs excluded; one per slug). */
   opensInWindow: number
+  /** DISTINCT slugs in the window's rendered set (band denominators). */
+  distinctSlugs: number
+  /** Rendered slugs whose pointers carry no score — never in any band, so
+   *  the band columns sum to distinctSlugs − unscoredSlugs. */
+  unscoredSlugs: number
+  /** opensInWindow / distinctSlugs — the per-slug cut of the same window,
+   *  the one the score bands decompose. */
+  slugOpenRate: number
   openRate: number
   topics: OpenTopicRow[]
   zeroOpen: { slug: string; injections: number }[]
@@ -492,6 +510,11 @@ export function aggregateOpenPanel(
   const bandPointers = new Array<number>(SCORE_BANDS.length).fill(0)
   let pointerEntries = 0
   const renderedSlugs = new Set<string>()
+  // Score-band membership is per SLUG, not per entry: a slug lands in the
+  // band of its highest rendered score. Entry-based bands let one heavily
+  // injected topic own a whole bucket, which is how the panel used to
+  // report band rates (76%) several times the header's (6%).
+  const slugMaxScore = new Map<string, number>()
   for (const r of injections) {
     // renderedPointers keeps the entry/per-topic counts honest: excluded
     // slugs never counted, a fast+slow pair for the same slug counted once.
@@ -503,10 +526,11 @@ export function aggregateOpenPanel(
       if (score === undefined) continue
       const bi = SCORE_BANDS.findIndex((b) => score >= b.lo && score < b.hi)
       if (bi >= 0) bandPointers[bi] += 1
+      const prev = slugMaxScore.get(p.slug)
+      if (prev === undefined || score > prev) slugMaxScore.set(p.slug, score)
     }
   }
   const opensBySlug = new Map<string, number>()
-  const bandOpens = new Array<number>(SCORE_BANDS.length).fill(0)
   let pointerOpens = 0
   let searchOpens = 0
   let hasSourceData = false
@@ -520,11 +544,6 @@ export function aggregateOpenPanel(
     if (o.source === 'pointer' || o.source === 'search') hasSourceData = true
     if (o.source === 'pointer') pointerOpens += 1
     else if (o.source === 'search') searchOpens += 1
-    if (o.source === 'pointer' && typeof o.score === 'number') {
-      const score = o.score
-      const bi = SCORE_BANDS.findIndex((b) => score >= b.lo && score < b.hi)
-      if (bi >= 0) bandOpens[bi] += 1
-    }
     if (o.source === 'search') continue
     const atMs = Date.parse(o.at)
     // An open joins the windowed numerator unless it is provably older than
@@ -536,6 +555,14 @@ export function aggregateOpenPanel(
   }
   const opensInWindow = openedSlugsInWindow.size
   const rate = (num: number, den: number): number => (den === 0 ? 0 : Math.min(1, num / den))
+  const bandSlugs = new Array<number>(SCORE_BANDS.length).fill(0)
+  const bandOpenedSlugs = new Array<number>(SCORE_BANDS.length).fill(0)
+  for (const [slug, score] of slugMaxScore) {
+    const bi = SCORE_BANDS.findIndex((b) => score >= b.lo && score < b.hi)
+    if (bi < 0) continue
+    bandSlugs[bi] += 1
+    if (openedSlugsInWindow.has(slug)) bandOpenedSlugs[bi] += 1
+  }
   const topics: OpenTopicRow[] = [...topicCounts.entries()]
     .map(([slug, injections]) => {
       const opens = opensBySlug.get(slug) ?? 0
@@ -553,6 +580,9 @@ export function aggregateOpenPanel(
   return {
     pointerEntries,
     opensInWindow,
+    distinctSlugs: renderedSlugs.size,
+    unscoredSlugs: renderedSlugs.size - bandSlugs.reduce((acc, n) => acc + n, 0),
+    slugOpenRate: rate(opensInWindow, renderedSlugs.size),
     openRate: rate(opensInWindow, pointerEntries),
     topics: topics.slice(0, 10),
     zeroOpen: zeroOpenAll.slice(0, 10).map((t) => ({ slug: t.slug, injections: t.injections })),
@@ -563,8 +593,9 @@ export function aggregateOpenPanel(
     bands: SCORE_BANDS.map((b, i) => ({
       label: b.label,
       pointers: bandPointers[i],
-      opens: bandOpens[i],
-      openRate: rate(bandOpens[i], bandPointers[i]),
+      slugs: bandSlugs[i],
+      openedSlugs: bandOpenedSlugs[i],
+      openRate: rate(bandOpenedSlugs[i], bandSlugs[i]),
     })),
   }
 }

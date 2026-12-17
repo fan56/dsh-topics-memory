@@ -214,6 +214,8 @@ test('command: stats injection-vs-open panel with enriched data', async () => {
     // Numerator: distinct window-rendered slugs opened in-window — alpha only
     // (was 2 before the S3 scope fix: beta's search open no longer counts).
     assert.match(r.text, /\| open rate \| 12\.5%（1 个被打开指针 \/ 8 条注入指针） \|/)
+    // Same window, per-slug cut: 3 rendered slugs (quiet/alpha/gamma), 1 opened.
+    assert.match(r.text, /\| open rate（按 slug） \| 33\.3%（1 个被打开 slug \/ 3 个注入 slug） \|/)
     // Per-topic table: wide-scope opens (the day-old alpha open counts → 2).
     assert.match(r.text, /\| `quiet` \| 5 \| 0 \| 0\.0% \|/)
     assert.match(r.text, /\| `alpha` \| 2 \| 2 \| 100\.0% \|/)
@@ -223,10 +225,12 @@ test('command: stats injection-vs-open panel with enriched data', async () => {
     assert.match(r.text, /零打开高频（注入 ≥5、打开 0）：`quiet`/)
     // Source split.
     assert.match(r.text, /打开来源：pointer 1 \/ search 1/)
-    // Bands: [0.3,0.5) has quiet×5 + alpha = 6 pointers, 1 pointer-open (16.7%).
-    assert.match(r.text, /\| \[0\.3,0\.5\) \| 6 \| 16\.7% \|/)
-    assert.match(r.text, /\| \[1,2\) \| 0 \| — \|/)
-    assert.match(r.text, /\| \[2,5\) \| 1 \| 0\.0% \|/)
+    // Bands are per slug (highest rendered score): [0.3,0.5) holds quiet+alpha
+    // = 2 slugs and 6 pointer entries; alpha was opened, so 1/2 = 50%.
+    assert.match(r.text, /\| \[0\.3,0\.5\) \| 6 \| 2 \| 1 \| 50\.0% \|/)
+    assert.match(r.text, /\| \[1,2\) \| 0 \| 0 \| 0 \| — \|/)
+    assert.match(r.text, /\| \[2,5\) \| 1 \| 1 \| 0 \| 0\.0% \|/)
+    assert.match(r.text, /按每个 slug 在窗口内的最高分归桶/)
   } finally {
     cleanup()
   }
@@ -243,8 +247,11 @@ test('command: stats open panel degrades to placeholders on legacy data', async 
     const r = await buildTopicsCommand(service, mutate).handler(inv('stats'))
     assert.equal(r.kind, 'success')
     assert.match(r.text, /\| open rate \| 100\.0%（1 个被打开指针 \/ 1 条注入指针） \|/)
+    assert.match(r.text, /\| open rate（按 slug） \| 100\.0%（1 个被打开 slug \/ 1 个注入 slug） \|/)
     assert.match(r.text, /打开来源：暂无来源数据/)
-    assert.match(r.text, /\| \[1,2\) \| 1 \| 0\.0% \|/)
+    // A legacy open carries no source, so — like the header numerator — it is
+    // pointer-family and enters the band: 1 slug, opened.
+    assert.match(r.text, /\| \[1,2\) \| 1 \| 1 \| 1 \| 100\.0% \|/)
     assert.ok(!/零打开高频/.test(r.text), 'single injection is under the ≥5 threshold')
   } finally {
     cleanup()
