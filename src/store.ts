@@ -28,6 +28,7 @@ import * as okf from './okf.ts'
 import * as gitmod from './git.ts'
 import { actorFor } from './paths.ts'
 import type { InjectionRecord, OpenRecord } from './ilog.ts'
+import type { UptakeRecord } from './uptake.ts'
 
 export interface TopicMeta {
   slug: string
@@ -734,6 +735,68 @@ export class BundleStore {
           if (typeof parsed.sinceInjectionMs === 'number') rec.sinceInjectionMs = parsed.sinceInjectionMs
           out.push(rec)
         }
+      } catch {
+        // Torn tail line tolerated.
+      }
+    }
+    return out.slice(-limit)
+  }
+
+  // ------------------------------------------------------------------
+  // Uptake log (ADR 0020) — one line per settlement, written at turn/end:
+  // which of a round's shown identifiers turned up in the model's own
+  // output. Evidence only (slug + tokens + char count), never conversation
+  // text, so the file stays as safe to commit as the other JSONL sidecars.
+  // ------------------------------------------------------------------
+
+  private uptakePath(): string {
+    return join(this.metaDir(), 'uptake.jsonl')
+  }
+
+  async appendUptakeRecord(record: UptakeRecord): Promise<void> {
+    await mkdir(this.metaDir(), { recursive: true })
+    await appendFile(this.uptakePath(), `${JSON.stringify(record)}\n`, 'utf8')
+    const file = this.uptakePath()
+    let size = 0
+    try {
+      size = (await readFile(file, 'utf8')).length
+    } catch {
+      return
+    }
+    if (size <= 512 * 1024) return
+    const lines = (await readFile(file, 'utf8')).split('\n').filter((l) => l.trim() !== '')
+    await atomicWrite(file, lines.slice(-Math.max(1, Math.floor(lines.length / 4))).map((l) => `${l}\n`).join(''))
+  }
+
+  /** Settlements in the recent window; tolerant of a torn tail. Rows without
+   *  an injectionId cannot be joined to a round and are skipped. */
+  async readUptakeRecords(limit = 2000): Promise<UptakeRecord[]> {
+    let raw: string
+    try {
+      raw = await readFile(this.uptakePath(), 'utf8')
+    } catch {
+      return []
+    }
+    const out: UptakeRecord[] = []
+    for (const line of raw.split('\n')) {
+      if (line.trim() === '') continue
+      try {
+        const parsed = JSON.parse(line) as { at?: unknown; injectionId?: unknown; sessionId?: unknown; slugs?: unknown; producedChars?: unknown }
+        if (typeof parsed.injectionId !== 'string' || typeof parsed.at !== 'string') continue
+        const slugs: { slug: string; used: string[] }[] = []
+        for (const row of Array.isArray(parsed.slugs) ? parsed.slugs : []) {
+          const r = row as { slug?: unknown; used?: unknown }
+          if (typeof r.slug !== 'string' || !Array.isArray(r.used)) continue
+          slugs.push({ slug: r.slug, used: r.used.filter((t): t is string => typeof t === 'string') })
+        }
+        const rec: UptakeRecord = {
+          at: parsed.at,
+          injectionId: parsed.injectionId,
+          slugs,
+          producedChars: typeof parsed.producedChars === 'number' ? parsed.producedChars : 0,
+        }
+        if (typeof parsed.sessionId === 'string') rec.sessionId = parsed.sessionId
+        out.push(rec)
       } catch {
         // Torn tail line tolerated.
       }

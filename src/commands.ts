@@ -18,6 +18,7 @@ import { buildGraph, renderGraphHtml } from './viz.ts'
 import { CONFIG_KEYS, displayKey, type ConfigKey, type TopicsConfigValue, parseConfigValue } from './config.ts'
 import { reloadSecrets } from './jev/gate.ts'
 import { aggregateStats, aggregateOpenPanel, ZERO_OPEN_MIN_INJECTIONS } from './ilog.ts'
+import { aggregateUptake, ZERO_UPTAKE_MIN_INJECTIONS } from './uptake.ts'
 import {
   askDistillSingle,
   createOnboardHandler,
@@ -354,6 +355,47 @@ async function renderStats(service: TopicsService): Promise<string> {
     const unscored = panel.unscoredSlugs > 0 ? `，另有 ${panel.unscoredSlugs} 个 slug 的命中无分数未进桶` : ''
     lines.push('', `注：按每个 slug 在窗口内的最高分归桶（一个 slug 只进一个桶；${panel.distinctSlugs} 个注入 slug = 各桶之和${unscored}）。\`指针\` 列只是该桶的量，不是分母——所以桶内打开率与上表「按 slug」同口径，与「open rate」不同分母。`)
   }
+  // ---- Uptake (ADR 0020) — the utility cut the open rate cannot see ----
+  // A pointer is answerable on its own, so "did the model open it" measures
+  // 「指针不够用」, never 「指针有用」. Uptake asks the orthogonal question:
+  // did a distinctive identifier that existed ONLY in the injected block
+  // turn up in what the model wrote afterwards?
+  const uptake = aggregateUptake(records, await service.store.readUptakeRecords())
+  if (uptake.hasUptakeData) {
+    lines.push(
+      '',
+      '注入有效性（uptake：模型自己写出的指针标识符占比，与是否打开无关）：',
+      '',
+      '| 指标 | 值 |',
+      '| --- | --- |',
+      `| 有效指针 | ${(uptake.rate * 100).toFixed(1)}%（${uptake.usedEntries} 条有用 / ${uptake.measurableEntries} 条可测） |`,
+      `| 有效 slug | ${(uptake.slugRate * 100).toFixed(1)}%（${uptake.usedSlugs} 个被用过 / ${uptake.measurableSlugs} 个可测） |`,
+      `| 零产出轮 | ${uptake.wastedRounds} / ${uptake.measurableRounds} 轮（注入了但一条标识符都没落进输出） |`,
+    )
+    if (uptake.topUsed.length > 0) {
+      lines.push('', 'Top 有效 Topic：', '', '| Slug | 可测 | 有用 | 有效率 |', '| --- | --- | --- | --- |')
+      for (const t of uptake.topUsed.slice(0, 5)) lines.push(`| \`${cell(t.slug)}\` | ${t.entries} | ${t.used} | ${(t.rate * 100).toFixed(1)}% |`)
+    }
+    if (uptake.zeroUptakeTotal > 0) {
+      const shown = uptake.zeroUptake.map((z) => `\`${cell(z.slug)}\``).join('、')
+      const more = uptake.zeroUptakeTotal > uptake.zeroUptake.length ? `（共 ${uptake.zeroUptakeTotal} 个）` : ''
+      lines.push('', `零使用高频（注入 ≥${ZERO_UPTAKE_MIN_INJECTIONS}、产出 0）：${shown}${more}`)
+    }
+    if (uptake.sessions.length > 0) {
+      lines.push('', '按会话（注入多少次、成了几条）：', '', '| 会话 | 注入轮 | 可测指针 | 有效 | 有效率 |', '| --- | --- | --- | --- | --- |')
+      for (const s of uptake.sessions.slice(0, 8)) {
+        const label = s.sessionId === '' ? '（无 sessionId）' : `\`${cell(shortId(s.sessionId))}\``
+        lines.push(`| ${label} | ${s.rounds} | ${s.entries} | ${s.used} | ${(s.rate * 100).toFixed(1)}% |`)
+      }
+      if (uptake.sessions.length > 8) lines.push('', `另有 ${uptake.sessions.length - 8} 个会话未列出。`)
+    }
+    lines.push(
+      '',
+      '注：分母只算「块里带标识符」的渲染指针——纯散文的指针无法判定，既不算用上也不算浪费。novelty 只按本轮用户输入扣除（对话历史在进程外不可见），所以这是**下界**。',
+    )
+  } else {
+    lines.push('', '注入有效性（uptake）：暂无可测样本 —— 新版注入记录会给每条渲染指针打 `shown` 标识符，turn 结束后结算写入 `meta/uptake.jsonl`。')
+  }
   if (stats.nearMissHistogram.length > 0) {
     lines.push(
       '',
@@ -463,6 +505,11 @@ async function renderList(service: TopicsService): Promise<string> {
 /** One markdown table cell: pipes escaped, whitespace flattened. */
 function cell(text: string): string {
   return text.replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ')
+}
+
+/** Session ids are UUIDs — the table shows the leading segment only. */
+function shortId(id: string): string {
+  return id.length <= 8 ? id : `${id.slice(0, 8)}…`
 }
 
 async function renderShow(service: TopicsService, slug: string | undefined): Promise<CommandResult> {

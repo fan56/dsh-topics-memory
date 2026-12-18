@@ -61,6 +61,14 @@ export interface InjectionRecord {
     rendered?: boolean
     /** 0-based position among the round's rendered pointers (fast, then slow). */
     position?: number
+    /**
+     * Distinctive identifiers of this hit's rendered block (uptake
+     * instrumentation, ADR 0020) — what a later turn/end looks for in the
+     * model's own output. Empty/absent when the block carried no such token
+     * (pure prose) or the record predates the stamp; such hits are not
+     * measurable either way and stay out of the uptake denominator.
+     */
+    shown?: string[]
   }[]
   nearMisses: { slug: string; score: number; reasons?: string[] }[]
   injected: boolean
