@@ -27,6 +27,7 @@ import {
   aggregateZeroOpen,
   USAGE_WINDOW_DAYS,
 } from './ilog.ts'
+import { aggregateUptake } from './uptake.ts'
 import { buildGraph } from './viz.ts'
 import {
   CONFIG_CHOICES,
@@ -215,9 +216,10 @@ export function registerPanelRpc(ctx: Context, data: PanelRpcData): void {
     },
     stats: async (payload) => {
       requireEmptyPayload(payload)
-      const [injections, opens] = await Promise.all([
+      const [injections, opens, uptake] = await Promise.all([
         data.store.readInjectionRecords(),
         data.store.readOpenRecords(),
+        data.store.readUptakeRecords(),
       ])
       const summary = aggregateStats(injections)
       const now = Date.now()
@@ -230,6 +232,7 @@ export function registerPanelRpc(ctx: Context, data: PanelRpcData): void {
       return {
         ...summary,
         openPanel: aggregateOpenPanel(injections, opens),
+        uptake: aggregateUptake(injections, uptake),
         usage,
         zeroOpen,
         usageWindowDays: USAGE_WINDOW_DAYS,

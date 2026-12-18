@@ -52,6 +52,7 @@ import type { SlowDelivery } from './service.ts'
 import { CONFIG_DEFAULTS, CONFIG_KEYS, TopicsConfig, type TopicsConfigValue } from './config.ts'
 import type { AskServiceResolver, AskServiceShape, LlmDirectoryResolver, LlmDirectoryShape } from './onboard.ts'
 import { isDelegated } from './delegation.ts'
+import { matchUptake } from './uptake.ts'
 import { runLegacySettingsImport, type LegacyImportLogger, type SettingsUpdateSeam } from './legacy-import.ts'
 import { registerPanelRpc } from './panel-rpc.ts'
 import { setCredentialResolver } from './jev/client.ts'
@@ -482,6 +483,21 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
     injectionText: string
   }
   const turns = new Map<string, TurnState>()
+  // ---- Uptake settlement state (ADR 0020) ----
+  // The round's shown identifiers ride the turn: the pending handle is set at
+  // splice time (only the CURRENT round's text sits in the context provider —
+  // a later splice overwrites it, so one pending per session is exactly
+  // right), the produced text accumulates from `assistant/message`, and
+  // turn/end settles the pair into meta/uptake.jsonl. Cleared on turn/start
+  // and teardown so a token can never be attributed across turns.
+  interface UptakePending {
+    injectionId: string
+    shownBySlug: Map<string, string[]>
+  }
+  const uptakePending = new Map<string, UptakePending>()
+  const uptakeProduced = new Map<string, string>()
+  /** Cap on the per-turn produced-text scan (base64 blobs and dumps stay out). */
+  const UPTAKE_TEXT_CAP = 64 * 1024
   // Session-level injection dedup: slugs ACTUALLY injected per session.
   // Outlives turns (turn/start must not clear it — the runtime-context
   // snapshot stays in the model history, so a re-inject is pure redundancy)
@@ -534,7 +550,9 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
           } else slowExpired = consumed.expired
         }
       }
-      const r = service.retrieveSync(query, sessionId, seen === undefined && echo === undefined ? undefined : { exclude: seen, echo }, slow, slowExpired)
+      // `query` doubles as the novelty context: a token the triggering user
+      // message already carried was supplied by the user, not by the pointer.
+      const r = service.retrieveSync(query, sessionId, seen === undefined && echo === undefined ? undefined : { exclude: seen, echo }, slow, slowExpired, query)
       // The service-layer early exit (empty roster — e.g. a probe home with
       // no topics seeded) writes NO injection record and used to be fully
       // silent (the P8 early-exit the incident audit enumerated). autoInject
@@ -573,8 +591,67 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
         })
       }
       state.injectionText = r.text
+      // Uptake handle (ADR 0020): hold this round's shown tokens until
+      // turn/end. A round that injected nothing (or showed only prose)
+      // clears the slot — there is nothing to settle.
+      if (r.uptake.injectionId !== '' && r.uptake.shownBySlug.size > 0) {
+        uptakePending.set(sessionId, { injectionId: r.uptake.injectionId, shownBySlug: r.uptake.shownBySlug })
+        uptakeProduced.delete(sessionId)
+      } else {
+        uptakePending.delete(sessionId)
+        uptakeProduced.delete(sessionId)
+      }
     } catch {
       // Contained: a retrieval failure must never break the turn.
+    }
+  }
+
+  /**
+   * The text the model produced in one committed assistant message: block
+   * text plus tool-call arguments (a pointer's identifier often first shows
+   * up as a command argument, long before it shows up in prose). Only the
+   * content blocks are walked — the event envelope (ids, timestamps) could
+   * otherwise forge a match against a date-shaped token.
+   */
+  function harvestProduced(data: unknown): string {
+    const msg = data as UserMessageLike | null | undefined
+    if (msg === null || msg === undefined || typeof msg !== 'object' || !Array.isArray(msg.content)) return ''
+    const parts: string[] = []
+    for (const block of msg.content) {
+      const b = block as { type?: unknown; text?: unknown; arguments?: unknown }
+      if (typeof b.text === 'string' && b.text !== '') {
+        parts.push(b.text)
+        continue
+      }
+      if (b.arguments !== undefined) parts.push(typeof b.arguments === 'string' ? b.arguments : JSON.stringify(b.arguments))
+    }
+    return parts.join('\n')
+  }
+
+  /**
+   * turn/end settlement (ADR 0020): join the round's shown tokens with what
+   * the model wrote and append one uptake line. An empty `slugs` list is a
+   * real result — the round is settled as un-used, not left "missing".
+   */
+  function settleUptake(sessionId: string): void {
+    const pending = uptakePending.get(sessionId)
+    uptakePending.delete(sessionId)
+    const produced = uptakeProduced.get(sessionId) ?? ''
+    uptakeProduced.delete(sessionId)
+    if (pending === undefined) return
+    try {
+      const slugs = matchUptake(pending.shownBySlug, produced)
+      void service.store
+        .appendUptakeRecord({
+          at: new Date().toISOString(),
+          injectionId: pending.injectionId,
+          ...(sessionId !== '' ? { sessionId } : {}),
+          slugs,
+          producedChars: produced.length,
+        })
+        .catch(() => undefined)
+    } catch {
+      // contained — telemetry must never break the turn
     }
   }
 
@@ -837,6 +914,10 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
       }
       if (event.type === 'turn/start') {
         turns.delete(sessionId)
+        // A new user turn re-claims the context slot from scratch — nothing
+        // from the previous turn may be settled against this one.
+        uptakePending.delete(sessionId)
+        uptakeProduced.delete(sessionId)
         return
       }
       if (event.type === 'turn/end') {
@@ -845,6 +926,16 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
           state.claimedText = ''
           state.injectionText = ''
         }
+        // Settle BEFORE the observer resets its accumulators and before the
+        // slow lane's dispatch: the produced text this turn is the evidence.
+        settleUptake(sessionId)
+      }
+      if (event.type === 'assistant/message' && uptakePending.has(sessionId)) {
+        // Accumulate only while a round is pending — zero cost otherwise.
+        const prior = uptakeProduced.get(sessionId) ?? ''
+        if (prior.length < UPTAKE_TEXT_CAP) {
+          uptakeProduced.set(sessionId, (prior + '\n' + harvestProduced(event.data)).slice(0, UPTAKE_TEXT_CAP))
+        }
       }
       if (event.type === 'session/end-seed') {
         // Restore/resume boundary: the persisted context is being replayed — a
@@ -852,6 +943,8 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
         injectedBySession.delete(sessionId)
         slowLane.clear(sessionId)
         fastGateBySession.delete(sessionId)
+        uptakePending.delete(sessionId)
+        uptakeProduced.delete(sessionId)
       }
       observer.onSessionEvent(sessionId, event.type, event.data)
       // AFTER the observer processed the turn (turnCount already bumped, so
@@ -887,6 +980,8 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
       injectedBySession.delete(sessionId)
       slowLane.clear(sessionId)
       fastGateBySession.delete(sessionId)
+      uptakePending.delete(sessionId)
+      uptakeProduced.delete(sessionId)
       // A teardown-triggered run (session-end distill) reads the payload
       // capture lazily: drop the entry here only when no run can still read
       // it. The slow lane's in-flight pipeline reads it too (shared caller);

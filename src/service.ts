@@ -18,6 +18,7 @@ import { currentWorkspaceId, resolveBundleRoot } from './paths.ts'
 import type { BundleStore, Observation, SaveResult } from './store.ts'
 import type { TopicsConfigValue } from './config.ts'
 import { aggregateStats, querySample, aggregateUsage, aggregateZeroOpen, ZERO_OPEN_TAIL, USAGE_WINDOW_DAYS, attributeOpen, stampRenderedPointers, OPEN_ATTRIBUTION_TAIL, type AggregateStats, type InjectionRecord, type OpenAttribution, type OpenRecord, type QueryBuildShape, type ShadowVerdict, type SlowItem, type SlowOutcome, type UsageSignal } from './ilog.ts'
+import { novelTokens, shownTokensOf } from './uptake.ts'
 import { recordPipelineEvent } from './pipeline-events.ts'
 import { fileHistory, fileAtRev } from './git.ts'
 import type { Sync } from './sync.ts'
@@ -65,6 +66,19 @@ export interface RetrieveOutcome {
   injection: AssembleResult
   /** Roster was empty or injection disabled — no record written for pure no-ops. */
   recorded: boolean
+}
+
+/**
+ * Uptake settlement handle (ADR 0020): the round's injection id plus the
+ * distinctive per-slug tokens its rendered blocks carried. The caller holds
+ * it for the rest of the turn and, at turn/end, looks for those tokens in
+ * the text the model produced — the one utility signal that does not depend
+ * on the model calling `topic_open`.
+ */
+export interface RetrievalUptake {
+  injectionId: string
+  /** Slug → identifiers shown for it (novelty-filtered, capped). */
+  shownBySlug: Map<string, string[]>
 }
 
 /**
@@ -521,7 +535,7 @@ export class TopicsService {
    * already delivers THIS round is counted as slow-delivered (it entered the
    * context) but not packed twice.
    */
-  retrieveSync(query: string, sessionId?: string, dedup?: { exclude?: ReadonlySet<string>; echo?: ReadonlySet<string> }, slow?: SlowDelivery, slowExpired?: 'ttl' | 'turn-lag'): { text: string; outcome: SearchOutcome; deduped: string[]; echoed: string[]; included: string[]; slowIncluded: string[]; lessonIncluded: string[] } {
+  retrieveSync(query: string, sessionId?: string, dedup?: { exclude?: ReadonlySet<string>; echo?: ReadonlySet<string> }, slow?: SlowDelivery, slowExpired?: 'ttl' | 'turn-lag', contextText?: string): { text: string; outcome: SearchOutcome; deduped: string[]; echoed: string[]; included: string[]; slowIncluded: string[]; lessonIncluded: string[]; uptake: RetrievalUptake } {
     const cfg = this.cfg
     const roster = this.rosterSync()
     const empty: SearchOutcome = { hits: [], nearMisses: [], rosterSize: roster.length }
@@ -558,7 +572,7 @@ export class TopicsService {
         }
         void this.store.appendInjectionRecord(trace).catch(() => undefined)
       }
-      return { text: '', outcome: empty, deduped: [], echoed: [], included: [], slowIncluded: [], lessonIncluded: [] }
+      return { text: '', outcome: empty, deduped: [], echoed: [], included: [], slowIncluded: [], lessonIncluded: [], uptake: { injectionId: '', shownBySlug: new Map() } }
     }
     // A-line gate (A3/A4): query cleaning + package + semantic rerank ride
     // behind packageMode (default off = byte-for-byte legacy path).
@@ -826,9 +840,10 @@ export class TopicsService {
       lessonGate === 'on' && lessonMatch !== undefined
         ? injection.lessonIncluded ?? (injection.included.includes(lessonMatch.pointer.slug) ? [lessonMatch.pointer.slug] : [])
         : []
+    const injectionId = randomUUID()
     const record: InjectionRecord = {
       at: new Date().toISOString(),
-      injectionId: randomUUID(),
+      injectionId,
       queryTokenCount: tokenize(effectiveQuery).length,
       querySample: querySample(effectiveQuery),
       rosterSize: outcome.rosterSize,
@@ -924,8 +939,26 @@ export class TopicsService {
     if (slowExpired !== undefined && injection.text === '') record.lane = 'slow'
     if (injection.dropped.length > 0) record.dropped = [...(record.dropped ?? []), ...injection.dropped]
     stampRenderedPointers(record)
+    // ---- Uptake instrumentation (ADR 0020) ----
+    // Stamp each rendered block's distinctive identifiers on its hit so the
+    // turn/end settlement can look for them in the model's own output.
+    // `contextText` is the user message that triggered this round: a token
+    // already present there was supplied by the user, not by the pointer, so
+    // it is subtracted before the stamp (novelty). Prose-only blocks yield no
+    // token and stay unmeasurable — never counted as a miss.
+    const shownBySlug = new Map<string, string[]>()
+    if (injection.text !== '' && injection.blocks !== undefined) {
+      for (const block of injection.blocks) {
+        const tokens = novelTokens(shownTokensOf(block.text, block.slug), contextText ?? '')
+        if (tokens.length > 0) shownBySlug.set(block.slug, tokens)
+      }
+      for (const hit of record.hits) {
+        const tokens = shownBySlug.get(hit.slug)
+        if (tokens !== undefined && hit.rendered !== false) hit.shown = tokens
+      }
+    }
     void this.store.appendInjectionRecord(record).catch(() => undefined)
-    return { text: injection.text, outcome, deduped, echoed, included: injection.included, slowIncluded, lessonIncluded }
+    return { text: injection.text, outcome, deduped, echoed, included: injection.included, slowIncluded, lessonIncluded, uptake: { injectionId, shownBySlug } }
   }
 
   /**

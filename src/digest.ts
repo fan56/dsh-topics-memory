@@ -112,6 +112,12 @@ export interface AssembleResult {
   slowIncluded?: string[]
   /** Established lessons that entered the context (B2, spec 卷一 §6.3). */
   lessonIncluded?: string[]
+  /**
+   * Per-slug rendered block text, in delivery order — exactly what the model
+   * saw under this slug (uptake instrumentation, ADR 0020: the identifiers in
+   * here are what a later turn/end can look for in the model's own output).
+   */
+  blocks?: { slug: string; text: string }[]
 }
 
 export interface AssembleConfig {
@@ -205,6 +211,7 @@ function packInjection(
   const lessonIncluded: string[] = []
   const dropped: { slug: string; reason: string }[] = []
   const blocks: string[] = []
+  const renderedBlocks: { slug: string; text: string }[] = []
   let used = estimateTokens(`${WRAPPER_OPEN}\n${WRAPPER_INTRO}\n\n${WRAPPER_CLOSE}`)
   for (const entry of entries) {
     const budget = Math.min(cfg.perTopicBudget, cfg.totalBudget - used)
@@ -218,6 +225,7 @@ function packInjection(
       continue
     }
     blocks.push(block.text)
+    renderedBlocks.push({ slug: entry.slug, text: block.text })
     included.push(entry.slug)
     used += block.usedTokens
   }
@@ -233,6 +241,7 @@ function packInjection(
       continue
     }
     blocks.push(block.text)
+    renderedBlocks.push({ slug: item.slug, text: block.text })
     slowIncluded.push(item.slug)
     used += block.usedTokens
   }
@@ -248,12 +257,13 @@ function packInjection(
       continue
     }
     blocks.push(block.text)
+    renderedBlocks.push({ slug: item.slug, text: block.text })
     lessonIncluded.push(item.slug)
     used += block.usedTokens
   }
   if (blocks.length === 0) return { text: '', usedTokens: 0, included: [], dropped }
   const text = wrapBlocks(blocks)
-  const result: AssembleResult = { text, usedTokens: estimateTokens(text), included, dropped }
+  const result: AssembleResult = { text, usedTokens: estimateTokens(text), included, dropped, blocks: renderedBlocks }
   if (slowIncluded.length > 0) result.slowIncluded = slowIncluded
   if (lessonIncluded.length > 0) {
     result.lessonIncluded = lessonIncluded
@@ -351,6 +361,8 @@ export interface PackageResult {
   dropped: { slug: string; reason: string }[]
   /** Final per-layer rosters (what the 包头 counts report). */
   layers: { direct: string[]; neighborhood: string[]; weak: string[] }
+  /** Per-slug rendered block text (uptake instrumentation, see AssembleResult). */
+  blocks?: { slug: string; text: string }[]
 }
 
 /** Total package cap — pinned, does not float with hit strength (A3 决议 3). */
@@ -711,11 +723,20 @@ export function assemblePackage(input: PackageInput, opts?: PackageOpts): Packag
   if (weakText !== null) parts.push(weakText)
   if (parts.length === 1) return null // everything budget-cut → 零命中零注入
   const text = `${PACKAGE_WRAPPER_OPEN}\n${parts.join('\n\n')}\n${PACKAGE_WRAPPER_CLOSE}`
+  // Per-slug blocks for uptake attribution: the weak layer renders ONE
+  // shared line naming several slugs, so that text is attributed to each of
+  // them (the model sees those identifiers in one clause).
+  const renderedBlocks: { slug: string; text: string }[] = [
+    ...layers.direct.map((slug, i) => ({ slug, text: directBlocks[i] ?? '' })),
+    ...layers.neighborhood.map((slug, i) => ({ slug, text: neighBlocks[i] ?? '' })),
+    ...(weakText === null ? [] : layers.weak.map((slug) => ({ slug, text: weakText }))),
+  ]
   return {
     text,
     usedTokens: estimateTokens(text),
     included: [...layers.direct, ...layers.neighborhood, ...layers.weak],
     dropped,
     layers,
+    blocks: renderedBlocks,
   }
 }

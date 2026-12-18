@@ -128,11 +128,15 @@ function kv(ctx: TabContext, key: string, value: string): unknown {
 function renderStats(ctx: TabContext, data: unknown): unknown {
   const s = rowOf(data)
   const op = rowOf(s.openPanel)
+  const up = rowOf(s.uptake)
   const rounds = countOf(s, 'rounds')
   const topTopics = rowsOf(s.topTopics)
   const histogram = rowsOf(s.nearMissHistogram)
   const bands = rowsOf(op.bands)
   const zeroOpen = rowsOf(op.zeroOpen)
+  const uptakeSessions = rowsOf(up.sessions).slice(0, 5)
+  const zeroUptake = rowsOf(up.zeroUptake)
+  const measurable = countOf(up, 'measurableEntries')
   const source = rowOf(s.sourceCounts)
   const maxCount = Math.max(0, ...topTopics.map(row => countOf(row, 'count')))
   const maxBucket = Math.max(0, ...histogram.map(row => countOf(row, 'count')))
@@ -144,6 +148,7 @@ function renderStats(ctx: TabContext, data: unknown): unknown {
     ctx.h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 12 } },
       statCard(ctx, '检索命中率', 'hitRate', pct(num(s.hitRate))),
       statCard(ctx, '注入后打开率', 'openRate', pct(num(op.openRate))),
+      statCard(ctx, '注入有效性', 'uptake.rate', measurable > 0 ? pct(num(up.rate)) : '—'),
       statCard(ctx, '零命中轮', 'zeroHitRounds', String(countOf(s, 'zeroHitRounds')), `/ ${rounds} 轮`),
       statCard(ctx, '预算平均占用', 'avgBudgetUtilization', String(num(s.avgBudgetUtilization)), 'token / 轮'),
     ),
@@ -248,6 +253,43 @@ function renderStats(ctx: TabContext, data: unknown): unknown {
           hint(ctx, `共 ${countOf(op, 'zeroOpenTotal')} 条零打开（30 天窗内多次注入且从未打开）；关闭零打开降权时不调整，开启后提高打开权重。`),
         ),
       ),
+    ),
+
+    card(ctx, [['path', { d: 'M4 19h16M8 19V9M12 19V5M16 19v-7' }]], '注入有效性（uptake）', 'aggregateUptake · 与是否 topic_open 无关',
+      measurable === 0
+        ? hint(ctx, '暂无可测样本：新版注入记录会给每条渲染指针打 `shown` 标识符，turn 结束后结算写入 meta/uptake.jsonl。')
+        : ctx.h('div', null,
+          kv(ctx, '有效指针', `${pct(num(up.rate))}（${countOf(up, 'usedEntries')} / ${measurable} 条可测）`),
+          kv(ctx, '有效 slug', `${pct(num(up.slugRate))}（${countOf(up, 'usedSlugs')} / ${countOf(up, 'measurableSlugs')} 个可测）`),
+          kv(ctx, '零产出轮', `${countOf(up, 'wastedRounds')} / ${countOf(up, 'measurableRounds')} 轮`),
+          uptakeSessions.length === 0
+            ? null
+            : ctx.h('div', { style: { marginTop: 10 } },
+              ctx.h('div', { style: { fontSize: 11, color: C.faint, fontFamily: MONO, marginBottom: 4 } }, '按会话'),
+              ...uptakeSessions.map((row, index) => ctx.h('div', {
+                key: `uptake-session:${str(row.sessionId)}:${index}`,
+                style: { display: 'flex', alignItems: 'center', gap: 10, padding: '4px 0', borderBottom: `1px solid ${C.border}`, fontSize: 11, fontFamily: MONO },
+              },
+                ctx.h('span', { title: str(row.sessionId), style: { color: C.dim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 200 } }, str(row.sessionId) === '' ? '（无 sessionId）' : str(row.sessionId).slice(0, 8)),
+                ctx.h('span', { style: { marginLeft: 'auto', color: C.faint } }, `${countOf(row, 'rounds')} 轮`),
+                ctx.h('span', { style: { color: C.faint } }, `${countOf(row, 'used')} / ${countOf(row, 'entries')}`),
+                ctx.h('span', { style: { color: C.text, width: 52, textAlign: 'right' } }, pct(num(row.rate))),
+              )),
+            ),
+          zeroUptake.length === 0
+            ? null
+            : ctx.h('div', { style: { marginTop: 10 } },
+              ctx.h('div', { style: { fontSize: 11, color: C.faint, fontFamily: MONO, marginBottom: 4 } }, `零使用高频（≥3 条可测、产出 0，共 ${countOf(up, 'zeroUptakeTotal')} 个）`),
+              ...zeroUptake.slice(0, 5).map((row, index) => ctx.h('div', {
+                key: `zero-uptake:${str(row.slug)}:${index}`,
+                style: { display: 'flex', alignItems: 'center', gap: 10, padding: '4px 0', borderBottom: `1px solid ${C.border}`, fontSize: 11 },
+              },
+                ctx.h('span', { title: str(row.slug), style: { fontFamily: MONO, color: C.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, str(row.slug)),
+                ctx.h('span', { style: { marginLeft: 'auto', color: C.faint, fontFamily: MONO } }, `${countOf(row, 'entries')} 条可测 / 0 使用`),
+              )),
+            ),
+          hint(ctx, '分母只算「块里带标识符」的渲染指针（纯散文无法判定，既不算用上也不算浪费）；novelty 只按本轮用户输入扣除，所以这是下界。'),
+        ),
     ),
 
     hint(ctx, `数据源：injections.jsonl ${countOf(source, 'injections')} 条 / opens.jsonl ${countOf(source, 'opens')} 条；平均预算使用量按实际注入 token 统计，不是百分比。`),
