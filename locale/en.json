@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "dsh-topics-memory",
-    "description": "Quality-first topic memory: each topic keeps the question, conclusion, impact and dependencies in a local git-traced OKF bundle."
+    "description": "Topic memory for dsh — edited, not accumulated; local, git-traceable, budgeted injection.",
+    "detail": "detail/DETAIL.md"
   }
 }

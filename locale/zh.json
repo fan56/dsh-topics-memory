@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "dsh-topics-memory",
-    "description": "质量优先的主题记忆：每个主题留存问题、结论、影响与依赖，落在本地 git 追踪的 OKF 包里，注入零 LLM 开销。"
+    "description": "主题记忆：只留问题、结论、影响与依赖，本地 git 可追溯，注入按预算切片。",
+    "detail": "detail/DETAIL.zh.md"
   }
 }
