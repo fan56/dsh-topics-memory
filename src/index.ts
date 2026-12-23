@@ -56,6 +56,7 @@ import { matchUptake } from './uptake.ts'
 import { runLegacySettingsImport, type LegacyImportLogger, type SettingsUpdateSeam } from './legacy-import.ts'
 import { registerPanelRpc } from './panel-rpc.ts'
 import { setCredentialResolver } from './jev/client.ts'
+import { mountUiSurface, type MountedUiSurface, type TopicsUiSnapshot } from './ui-surface.ts'
 
 export const name = 'dsh-topics-memory'
 
@@ -1233,7 +1234,7 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
       const sessionId = String((invocation as { agent?: { id?: unknown } }).agent?.id ?? 'manual')
       return consolidator.run(sessionId)
     }
-    cmdCtx.effect(() => commands.register(buildTopicsCommand(service, mutate as never, resolveAsk, resolveLlm, manualDistill, manualConsolidate)), 'topics: /topics')
+    cmdCtx.effect(() => commands.register(buildTopicsCommand(service, mutate as never, resolveAsk, resolveLlm, manualDistill, manualConsolidate, uiSurface)), 'topics: /topics')
   })
 
   // ---- One-time legacy settings import (0.1.5 → 0.1.7 upgrade path) ----
@@ -1266,6 +1267,38 @@ export async function apply(ctx: Context, config: TopicsRuntimeConfig = {}): Pro
   // Routes reuse the live store/service/config snapshot created above; the
   // delayed-service pattern keeps bare harnesses and hosts without `/api`
   // working while registering as soon as the connection service appears.
+  const buildTopicsSnapshot = async (): Promise<TopicsUiSnapshot> => {
+    const s = await service.store.status()
+    const metas = await service.store.listTopics()
+    metas.sort((a, b) => b.generatedAt.localeCompare(a.generatedAt) || a.slug.localeCompare(b.slug))
+    const cfg = cfgNow()
+    return {
+      topicCount: s.topicCount,
+      draftCount: s.byStatus.draft,
+      stableCount: s.byStatus.stable,
+      deprecatedCount: s.byStatus.deprecated,
+      observationsPending: s.observationsPending,
+      observationsTotal: s.observationsTotal,
+      conflicts: s.conflicts.length,
+      broken: s.broken.length,
+      gitEnabled: s.git,
+      head: s.head,
+      githubMode: service.githubMode,
+      autoInject: cfg.autoInject,
+      injectMode: cfg.injectMode,
+      topK: cfg.topK,
+      totalBudget: cfg.totalBudget,
+      matchThreshold: cfg.matchThreshold,
+      distillRoute: cfg.distillProvider && cfg.distillModel ? `${cfg.distillProvider}/${cfg.distillModel}` : 'unset',
+      consolidateCadence: cfg.consolidateCadence,
+      topics: metas.slice(0, 30).map((m) => ({ slug: m.slug, status: m.status, title: m.title })),
+    }
+  }
+  const uiSurface: MountedUiSurface = mountUiSurface({ ctx, getSnapshot: buildTopicsSnapshot })
+  ctx.effect(() => () => {
+    uiSurface.dispose()
+  }, 'topics: uiSurface')
+
   ctx.inject(['connection'], (cctx) => {
     registerPanelRpc(cctx, { store, service, getConfig: cfgNow })
   })
