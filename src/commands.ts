@@ -47,10 +47,12 @@ export type ManualDistill = (invocation: CommandInvocation) => Promise<DistillRe
  */
 export type ManualConsolidate = (invocation: CommandInvocation) => Promise<ConsolidateResult>
 
+import type { MountedUiSurface } from './ui-surface.ts'
 export const HELP = [
   'dsh-topics-memory — OKF topic 记忆（本地 bundle，git 可追溯，可选 GitHub 同步）',
   '  /topics onboard             交互式配置向导（ask-user 面板逐项问答；无 UI 环境逐条输入）',
   '  /topics status              bundle 健康：topic 数、观察积压、冲突、同步状态',
+  '  /topics ui | panel          打开 Topics Memory TUI 面板（无 TUI 表面时回退至 status）',
   '  /topics distill             手动触发一次蒸馏（观察池 → Topic，输出 marked/created/updated/gc 摘要）',
   '  /topics consolidate         手动触发一次整理（合并重复/晋升 stable/废弃过时/刷新元数据，无视 cadence 立即跑）',
   '  /topics stats               注入统计：hit rate、open rate、注入 vs 打开、near-miss 分布与调参建议',
@@ -66,17 +68,17 @@ export const HELP = [
   '凭据：$GITHUB_TOKEN 或已登录的 gh CLI；登录不在本插件职责内。',
 ].join('\n')
 
-export function buildTopicsCommand(service: TopicsService, mutate: MutateFn, resolveAsk: AskServiceResolver = () => undefined, resolveLlm: LlmDirectoryResolver = () => [], distillNow?: ManualDistill, consolidateNow?: ManualConsolidate): CommandDefinition {
+export function buildTopicsCommand(service: TopicsService, mutate: MutateFn, resolveAsk: AskServiceResolver = () => undefined, resolveLlm: LlmDirectoryResolver = () => [], distillNow?: ManualDistill, consolidateNow?: ManualConsolidate, uiSurface?: MountedUiSurface): CommandDefinition {
   const onboard = createOnboardHandler(service, mutate, undefined, resolveAsk, resolveLlm)
   return {
     name: 'topics',
-    description: 'OKF topic 记忆：onboard | distill | consolidate | status | stats | list | show | history | graph | sync | config | set',
-    input: { hint: '[onboard | distill | consolidate | status | stats | list | show <slug> | history <slug> | graph | sync [pull|push] | config | set <key> <value>]' },
-    handler: (invocation) => handle(invocation, service, mutate, onboard, resolveAsk, resolveLlm, distillNow, consolidateNow),
+    description: 'OKF topic 记忆：onboard | distill | consolidate | status | ui | stats | list | show | history | graph | sync | config | set',
+    input: { hint: '[onboard | distill | consolidate | status | ui | stats | list | show <slug> | history <slug> | graph | sync [pull|push] | config | set <key> <value>]' },
+    handler: (invocation) => handle(invocation, service, mutate, onboard, resolveAsk, resolveLlm, distillNow, consolidateNow, uiSurface),
   }
 }
 
-async function handle(invocation: CommandInvocation, service: TopicsService, mutate: MutateFn, onboard: (args: string[], invocation: CommandInvocation) => Promise<CommandResult>, resolveAsk: AskServiceResolver, resolveLlm: LlmDirectoryResolver, distillNow?: ManualDistill, consolidateNow?: ManualConsolidate): Promise<CommandResult> {
+async function handle(invocation: CommandInvocation, service: TopicsService, mutate: MutateFn, onboard: (args: string[], invocation: CommandInvocation) => Promise<CommandResult>, resolveAsk: AskServiceResolver, resolveLlm: LlmDirectoryResolver, distillNow?: ManualDistill, consolidateNow?: ManualConsolidate, uiSurface?: MountedUiSurface): Promise<CommandResult> {
   const raw = invocation.rawInput.trim()
   const [action = '', ...rest] = raw.split(/\s+/)
   try {
@@ -86,6 +88,13 @@ async function handle(invocation: CommandInvocation, service: TopicsService, mut
       case 'onboard':
         return await onboard(rest, invocation)
       case 'status':
+        return ok(await renderStatus(service))
+      case 'ui':
+      case 'panel':
+        if (uiSurface?.active) {
+          uiSurface.openPanel()
+          return ok('已打开 Topics Memory 面板。')
+        }
         return ok(await renderStatus(service))
       case 'distill':
         return await doDistill(service, invocation, distillNow)

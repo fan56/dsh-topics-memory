@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.31.3 (2026-12-23)
+
+- **Added: Optional Tier-A `ctx.uiSurface` integration for `dsh-opentui`**: zero-dependency `src/ui-surface.ts` registering status pill `status` and 3-tab panel `overview` (`Topics` / `Health & Stats` / `Config`), `/topics ui|panel` with status-text fallback, `forPlugin('@aiwayds/dsh-topics-memory')` namespace isolation, and Cordis 4-safe property lookup.
+
 ## 0.31.0 (2026-12-18)
 
 - **Added: uptake instrumentation — the utility signal the open rate structurally cannot see.** A pointer already carries a usable one-line description, so a model that answers straight from the injected text never calls `topic_open`; open rate therefore measures 「指针不够用」, not 「指针有用」. Every rendered pointer block now gets its **distinctive identifiers** extracted at write time (`hits[].shown`: backticked spans, hyphenated/dotted latin identifiers, `SCREAMING_SNAKE` codes, dates, numbers with units, versions — prose words are deliberately not tokens), minus the ones the triggering user message already carried (`novelty`); the slug, score and status scaffolding of the header are stripped, because the model echoes the slug on every open and counting that would turn the metric back into the open rate. At `turn/end` the plugin scans the text the model actually produced that turn (committed message text **plus tool-call arguments**, capped at 64KB) and settles the match into a new append-only sidecar, `meta/uptake.jsonl`, joined to the round by `injectionId`. A round that transferred nothing still writes its (empty) settlement rather than vanishing, and `turn/start` drops a stale pending so a token can never be attributed across turns.
