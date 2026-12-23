@@ -24,12 +24,42 @@ const sampleSnap = (pending = 2) => ({
   topics: [{ slug: 'arch-decision', status: 'stable', title: 'Architecture Decision' }],
 })
 
+function makeMockSurface() {
+  const statuses = []
+  const updates = []
+  const opened = []
+  let disposed = 0
+  let panel
+  const surface = {
+    forPlugin() { return surface },
+    registerStatus(spec) {
+      statuses.push(spec)
+      return { dispose() { disposed++ } }
+    },
+    registerPanel(spec) {
+      panel = spec
+      return { dispose() { disposed++ } }
+    },
+    updatePanel(id, patch) {
+      updates.push({ id, patch })
+    },
+    openPanel(id) {
+      opened.push(id)
+    },
+  }
+  return { surface, statuses, updates, opened, get disposed() { return disposed }, get panel() { return panel } }
+}
+
 test('resolveUiSurface guards Cordis 4 throwing getter and scopes via forPlugin', () => {
   let scoped
   const base = {
+    registerStatus() { return { dispose() {} } },
+    registerPanel() { return { dispose() {} } },
+    openPanel() {},
+    updatePanel() {},
     forPlugin(name) {
       scoped = name
-      return { scoped: true, setStatus() {}, registerPanel() {} }
+      return { ...base, scoped: true }
     },
   }
   const ctx = {
@@ -43,6 +73,7 @@ test('resolveUiSurface guards Cordis 4 throwing getter and scopes via forPlugin'
     get uiSurface() { throw new Error('cannot get property "uiSurface" without inject') },
   }
   assert.equal(resolveUiSurface(bare), undefined)
+  assert.equal(resolveUiSurface({ get: () => ({ setStatus() {} }) }), undefined)
 })
 
 test('without ctx.uiSurface returns inactive handle', () => {
@@ -53,56 +84,35 @@ test('without ctx.uiSurface returns inactive handle', () => {
   ui.dispose()
 })
 
-test('with ctx.uiSurface registers status + 3-tab panel, refreshes async, opens, and disposes', async () => {
-  const statuses = []
-  const updates = []
-  let opened = 0
-  let disposed = 0
-  let panel
+test('with ctx.uiSurface registers status + 3-tab panel per ui-protocol v1, refreshes async, opens, and disposes', async () => {
+  const mock = makeMockSurface()
   let current = sampleSnap(2)
-  const surface = {
-    forPlugin() { return surface },
-    setStatus(spec) {
-      statuses.push(spec)
-      return { dispose() { disposed++ } }
-    },
-    registerPanel(spec) {
-      panel = spec
-      return {
-        update(next) { updates.push(next) },
-        open() { opened++ },
-        dispose() { disposed++ },
-      }
-    },
-  }
 
   const ui = mountUiSurface({
-    ctx: { get: k => (k === 'uiSurface' ? surface : undefined) },
+    ctx: { get: k => (k === 'uiSurface' ? mock.surface : undefined) },
     getSnapshot: async () => current,
   })
   assert.equal(ui.active, true)
-  assert.equal(panel.tabs.length, 3)
+  assert.equal(mock.panel.blocks[0].type, 'tabs')
+  assert.equal(mock.panel.blocks[0].tabs.length, 3)
 
   await new Promise(r => setTimeout(r, 15))
-  assert.equal(statuses.at(-1).text, 'Topics 14 · 2 obs')
-
-  panel.onTab('health')
-  assert.equal(updates.at(-1).activeTab, 'health')
-  panel.onTab('config')
-  assert.equal(updates.at(-1).activeTab, 'config')
+  assert.equal(mock.statuses.at(-1).text, 'Topics 14 · 2 obs')
 
   current = sampleSnap(0)
-  panel.onAction('refresh')
-  await new Promise(r => setTimeout(r, 15))
-  assert.equal(statuses.at(-1).text, 'Topics 14')
+  await mock.panel.onAction('refresh')
+  assert.equal(mock.statuses.at(-1).text, 'Topics 14')
+  assert.equal(mock.updates.at(-1).id, 'overview')
+  assert.equal(mock.updates.at(-1).patch.blocks[0].type, 'tabs')
 
   ui.openPanel()
   await new Promise(r => setTimeout(r, 15))
-  assert.equal(opened, 1)
+  assert.deepEqual(mock.opened, ['overview'])
 
   assert.equal(buildTopicsStatusSpec(sampleSnap(1)).tone, 'accent')
-  assert.equal(buildTopicsPanelBlocks(current, 'topics').some(b => b.kind === 'table'), true)
+  assert.equal(buildTopicsStatusSpec({ ...sampleSnap(0), conflicts: 1 }).tone, 'warning')
+  assert.equal(buildTopicsPanelBlocks(current, 'topics').some(b => b.type === 'table'), true)
 
   ui.dispose()
-  assert.equal(disposed, 2)
+  assert.equal(mock.disposed, 2)
 })

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.31.4 (2026-12-23)
+
+- **Fixed**: Align `src/ui-surface.ts` with `@aiwayds/dsh-ui-protocol` v1 (`registerStatus`/`registerPanel`/`updatePanel`/`openPanel`, `type: 'tabs' | 'kv' | 'table' | 'text'`, `SurfaceTone` `warning`/`accent`/`muted`).
+
 ## 0.31.3 (2026-12-23)
 
 - **Added: Optional Tier-A `ctx.uiSurface` integration for `dsh-opentui`**: zero-dependency `src/ui-surface.ts` registering status pill `status` and 3-tab panel `overview` (`Topics` / `Health & Stats` / `Config`), `/topics ui|panel` with status-text fallback, `forPlugin('@aiwayds/dsh-topics-memory')` namespace isolation, and Cordis 4-safe property lookup.

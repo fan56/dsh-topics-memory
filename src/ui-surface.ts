@@ -1,5 +1,5 @@
 /**
- * Optional Tier-A `ctx.uiSurface` integration for `dsh-opentui`.
+ * Optional Tier-A `ctx.uiSurface` integration for `dsh-opentui` (`@aiwayds/dsh-ui-protocol` v1).
  *
  * Zero new dependencies: structural shapes only, Cordis 4-safe lookup via
  * `ctx.get('uiSurface')` with `try/catch` around direct property fallback,
@@ -8,51 +8,47 @@
  * @module ui-surface
  */
 
-export type UiTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'error' | 'muted'
-
-export interface UiStatusSpec {
-  id: string
-  text: string
-  tone?: UiTone
-}
-
-export interface UiActionSpec {
-  id: string
-  label: string
-}
-
-export type UiBlockSpec =
-  | { kind: 'text'; text: string; tone?: UiTone }
-  | { kind: 'kv'; rows: Array<{ key: string; value: string }> }
-  | { kind: 'table'; columns: string[]; rows: string[][] }
-
-export interface UiPanelRegistration {
-  id: string
-  title: string
-  tabs?: Array<{ id: string; label: string }>
-  activeTab?: string
-  blocks: UiBlockSpec[]
-  actions?: UiActionSpec[]
-  onTab?: (tabId: string) => void
-  onAction?: (actionId: string) => void
-}
+export type UiTone = 'base' | 'muted' | 'accent' | 'success' | 'warning' | 'danger' | 'code'
 
 export interface UiDisposable {
   dispose(): void
 }
 
-export interface UiPanelHandle extends UiDisposable {
-  update?(next: Partial<UiPanelRegistration>): void
-  open?(): void
+export interface UiActionSpec {
+  readonly id: string
+  readonly label: string
+  readonly tone?: 'primary' | 'ghost' | 'danger'
+}
+
+export interface UiStatusSpec {
+  readonly id: string
+  readonly text: string
+  readonly tone?: UiTone
+  readonly priority?: number
+  readonly align?: 'left' | 'right'
+}
+
+export type UiBlockSpec =
+  | { readonly type: 'text'; readonly text: string; readonly tone?: UiTone; readonly bold?: boolean }
+  | { readonly type: 'kv'; readonly rows: readonly { readonly key: string; readonly value: string; readonly tone?: UiTone }[] }
+  | { readonly type: 'table'; readonly columns: readonly string[]; readonly rows: readonly (readonly string[])[] }
+  | { readonly type: 'tabs'; readonly activeId?: string; readonly tabs: readonly { readonly id: string; readonly title: string; readonly body: readonly UiBlockSpec[] }[] }
+
+export interface UiPanelRegistration {
+  readonly id: string
+  readonly title: string
+  readonly size?: 'medium' | 'large' | 'xlarge' | 'full'
+  readonly blocks?: readonly UiBlockSpec[]
+  readonly actions?: readonly UiActionSpec[]
+  onAction?(actionId: string, payload?: unknown, sessionId?: string): unknown | Promise<unknown>
 }
 
 export interface UiSurfaceLike {
-  forPlugin?(name: string): UiSurfaceLike
-  setStatus?(spec: UiStatusSpec): UiDisposable | undefined
-  clearStatus?(id: string): void
-  registerPanel?(spec: UiPanelRegistration): UiPanelHandle | undefined
-  removePanel?(id: string): void
-  openPanel?(id: string): void
+  forPlugin?(pluginId: string): UiSurfaceLike
+  registerStatus(def: UiStatusSpec): UiDisposable
+  registerPanel(def: UiPanelRegistration): UiDisposable
+  openPanel(panelId: string, params?: Record<string, unknown>): void
+  updatePanel(panelId: string, patch: { title?: string; blocks?: readonly UiBlockSpec[]; actions?: readonly UiActionSpec[] }): void
 }
 
 export interface MountedUiSurface {
@@ -93,9 +89,6 @@ export interface TopicsUiSnapshot {
 const PLUGIN_NAME = '@aiwayds/dsh-topics-memory'
 const STATUS_ID = 'status'
 const PANEL_ID = 'overview'
-const TAB_TOPICS = 'topics'
-const TAB_HEALTH = 'health'
-const TAB_CONFIG = 'config'
 
 /** Safely resolve and scope the optional `uiSurface` service (Cordis 4-safe). */
 export function resolveUiSurface(ctx: unknown, pluginName: string = PLUGIN_NAME): UiSurfaceLike | undefined {
@@ -117,22 +110,31 @@ export function resolveUiSurface(ctx: unknown, pluginName: string = PLUGIN_NAME)
     }
   }
   if (!candidate || typeof candidate !== 'object') return undefined
-  const surface = candidate as UiSurfaceLike
-  if (typeof surface.forPlugin === 'function') {
+  const svc = candidate as Partial<UiSurfaceLike>
+  if (
+    typeof svc.registerStatus !== 'function' ||
+    typeof svc.registerPanel !== 'function' ||
+    typeof svc.openPanel !== 'function' ||
+    typeof svc.updatePanel !== 'function'
+  ) {
+    return undefined
+  }
+  if (typeof svc.forPlugin === 'function') {
     try {
-      return surface.forPlugin(pluginName)
+      const scoped = svc.forPlugin(pluginName)
+      if (scoped && typeof scoped === 'object') return scoped
     } catch {
-      return surface
+      return svc as UiSurfaceLike
     }
   }
-  return surface
+  return svc as UiSurfaceLike
 }
 
 /** Build the footer status pill spec from the current topics-memory snapshot. */
 export function buildTopicsStatusSpec(snap: TopicsUiSnapshot): UiStatusSpec {
   const obs = snap.observationsPending > 0 ? ` · ${snap.observationsPending} obs` : ''
   const tone: UiTone = snap.conflicts > 0 || snap.broken > 0
-    ? 'warn'
+    ? 'warning'
     : snap.autoInject
       ? 'accent'
       : 'muted'
@@ -143,60 +145,71 @@ export function buildTopicsStatusSpec(snap: TopicsUiSnapshot): UiStatusSpec {
   }
 }
 
-/** Build declarative blocks for one tab of the Topics Memory panel. */
-export function buildTopicsPanelBlocks(snap: TopicsUiSnapshot, tabId: string = TAB_TOPICS): UiBlockSpec[] {
-  if (tabId === TAB_HEALTH) {
-    return [
-      {
-        kind: 'kv',
-        rows: [
-          { key: 'Topics total', value: String(snap.topicCount) },
-          { key: 'Draft / Stable / Deprecated', value: `${snap.draftCount} / ${snap.stableCount} / ${snap.deprecatedCount}` },
-          { key: 'Observations pending', value: `${snap.observationsPending} / ${snap.observationsTotal}` },
-          { key: 'Conflicts', value: String(snap.conflicts) },
-          { key: 'Broken files', value: String(snap.broken) },
-          { key: 'Git bundle', value: snap.gitEnabled ? (snap.head ? snap.head.slice(0, 10) : 'yes') : 'no' },
-          { key: 'Sync mode', value: snap.githubMode ? 'github' : 'local-only' },
-        ],
-      },
-    ]
-  }
-  if (tabId === TAB_CONFIG) {
-    return [
-      {
-        kind: 'kv',
-        rows: [
-          { key: 'Auto inject', value: snap.autoInject ? 'on' : 'off' },
-          { key: 'Inject mode', value: snap.injectMode },
-          { key: 'topK', value: String(snap.topK) },
-          { key: 'Total budget', value: String(snap.totalBudget) },
-          { key: 'Match threshold', value: String(snap.matchThreshold) },
-          { key: 'Distill route', value: snap.distillRoute },
-          { key: 'Consolidate cadence', value: snap.consolidateCadence },
-        ],
-      },
-      {
-        kind: 'text',
-        text: 'Use /topics set <key> <value> to adjust settings.',
-        tone: 'muted',
-      },
-    ]
-  }
+/** Build declarative `UiBlock[]` for one tab or the tabbed panel body. */
+export function buildTopicsPanelBlocks(snap: TopicsUiSnapshot, tabId?: string): UiBlockSpec[] {
+  const topicsBody: UiBlockSpec[] = snap.topics.length === 0
+    ? [
+        {
+          type: 'text',
+          text: 'No topics stored yet. Use /topics distill or topic_save.',
+          tone: 'muted',
+        },
+      ]
+    : [
+        {
+          type: 'table',
+          columns: ['Slug', 'Status', 'Title'],
+          rows: snap.topics.slice(0, 30).map(t => [t.slug, t.status, t.title]),
+        },
+      ]
 
-  if (snap.topics.length === 0) {
-    return [
-      {
-        kind: 'text',
-        text: 'No topics stored yet. Use /topics distill or topic_save.',
-        tone: 'muted',
-      },
-    ]
-  }
+  const healthBody: UiBlockSpec[] = [
+    {
+      type: 'kv',
+      rows: [
+        { key: 'Topics total', value: String(snap.topicCount) },
+        { key: 'Draft / Stable / Deprecated', value: `${snap.draftCount} / ${snap.stableCount} / ${snap.deprecatedCount}` },
+        { key: 'Observations pending', value: `${snap.observationsPending} / ${snap.observationsTotal}` },
+        { key: 'Conflicts', value: String(snap.conflicts) },
+        { key: 'Broken files', value: String(snap.broken) },
+        { key: 'Git bundle', value: snap.gitEnabled ? (snap.head ? snap.head.slice(0, 10) : 'yes') : 'no' },
+        { key: 'Sync mode', value: snap.githubMode ? 'github' : 'local-only' },
+      ],
+    },
+  ]
+
+  const configBody: UiBlockSpec[] = [
+    {
+      type: 'kv',
+      rows: [
+        { key: 'Auto inject', value: snap.autoInject ? 'on' : 'off' },
+        { key: 'Inject mode', value: snap.injectMode },
+        { key: 'topK', value: String(snap.topK) },
+        { key: 'Total budget', value: String(snap.totalBudget) },
+        { key: 'Match threshold', value: String(snap.matchThreshold) },
+        { key: 'Distill route', value: snap.distillRoute },
+        { key: 'Consolidate cadence', value: snap.consolidateCadence },
+      ],
+    },
+    {
+      type: 'text',
+      text: 'Use /topics set <key> <value> to adjust settings.',
+      tone: 'muted',
+    },
+  ]
+
+  if (tabId === 'topics') return topicsBody
+  if (tabId === 'health') return healthBody
+  if (tabId === 'config') return configBody
   return [
     {
-      kind: 'table',
-      columns: ['Slug', 'Status', 'Title'],
-      rows: snap.topics.slice(0, 30).map(t => [t.slug, t.status, t.title]),
+      type: 'tabs',
+      activeId: 'topics',
+      tabs: [
+        { id: 'topics', title: 'Topics', body: topicsBody },
+        { id: 'health', title: 'Health & Stats', body: healthBody },
+        { id: 'config', title: 'Config', body: configBody },
+      ],
     },
   ]
 }
@@ -207,7 +220,7 @@ export function buildTopicsPanelBlocks(snap: TopicsUiSnapshot, tabId: string = T
  */
 export function mountUiSurface(options: { ctx: unknown; getSnapshot: () => Promise<TopicsUiSnapshot> }): MountedUiSurface {
   const surface = resolveUiSurface(options.ctx, PLUGIN_NAME)
-  if (!surface || (typeof surface.setStatus !== 'function' && typeof surface.registerPanel !== 'function')) {
+  if (!surface) {
     return {
       active: false,
       refresh() {},
@@ -216,10 +229,9 @@ export function mountUiSurface(options: { ctx: unknown; getSnapshot: () => Promi
     }
   }
 
-  let activeTab = TAB_TOPICS
   let disposed = false
   let statusHandle: UiDisposable | undefined
-  let panelHandle: UiPanelHandle | undefined
+  let panelHandle: UiDisposable | undefined
   let lastSnap: TopicsUiSnapshot = {
     topicCount: 0,
     draftCount: 0,
@@ -241,81 +253,58 @@ export function mountUiSurface(options: { ctx: unknown; getSnapshot: () => Promi
     topics: [],
   }
 
-  const tabs = [
-    { id: TAB_TOPICS, label: 'Topics' },
-    { id: TAB_HEALTH, label: 'Health & Stats' },
-    { id: TAB_CONFIG, label: 'Config' },
-  ]
-
-  const renderPanel = (snap: TopicsUiSnapshot, open: boolean): void => {
+  const pushPanel = (snap: TopicsUiSnapshot, open: boolean): void => {
     try {
-      const payload: Partial<UiPanelRegistration> = {
-        id: PANEL_ID,
+      surface.updatePanel(PANEL_ID, {
         title: 'Topics Memory',
-        tabs,
-        activeTab,
-        blocks: buildTopicsPanelBlocks(snap, activeTab),
-        actions: [{ id: 'refresh', label: 'Refresh' }],
-      }
-      if (panelHandle?.update) panelHandle.update(payload)
-      if (open) {
-        if (panelHandle?.open) panelHandle.open()
-        else surface.openPanel?.(PANEL_ID)
-      }
+        blocks: buildTopicsPanelBlocks(snap),
+      })
+      if (open) surface.openPanel(PANEL_ID)
     } catch {
       // Never break memory operations over UI rendering.
     }
   }
 
-  const refreshAsync = (open: boolean): void => {
-    void Promise.resolve()
+  const refreshAsync = (open: boolean): Promise<void> =>
+    Promise.resolve()
       .then(() => options.getSnapshot())
       .then(snap => {
         if (disposed) return
         lastSnap = snap
         try {
-          if (typeof surface.setStatus === 'function') {
-            statusHandle = surface.setStatus(buildTopicsStatusSpec(snap))
-          }
+          statusHandle = surface.registerStatus(buildTopicsStatusSpec(snap))
         } catch {}
-        renderPanel(snap, open)
+        pushPanel(snap, open)
       })
       .catch(() => {
         if (disposed) return
-        if (open) renderPanel(lastSnap, true)
+        if (open) pushPanel(lastSnap, true)
       })
-  }
 
-  if (typeof surface.registerPanel === 'function') {
-    try {
-      panelHandle = surface.registerPanel({
-        id: PANEL_ID,
-        title: 'Topics Memory',
-        tabs,
-        activeTab,
-        blocks: buildTopicsPanelBlocks(lastSnap, activeTab),
-        actions: [{ id: 'refresh', label: 'Refresh' }],
-        onTab: tabId => {
-          activeTab = tabId === TAB_HEALTH || tabId === TAB_CONFIG ? tabId : TAB_TOPICS
-          renderPanel(lastSnap, false)
-        },
-        onAction: actionId => {
-          if (actionId === 'refresh') refreshAsync(false)
-        },
-      })
-    } catch {
-      panelHandle = undefined
-    }
+  try {
+    panelHandle = surface.registerPanel({
+      id: PANEL_ID,
+      title: 'Topics Memory',
+      size: 'large',
+      blocks: buildTopicsPanelBlocks(lastSnap),
+      actions: [{ id: 'refresh', label: 'Refresh', tone: 'ghost' }],
+      onAction: async actionId => {
+        if (actionId === 'refresh') await refreshAsync(false)
+        return { ok: true }
+      },
+    })
+  } catch {
+    panelHandle = undefined
   }
-  refreshAsync(false)
+  void refreshAsync(false)
 
   return {
     active: true,
     refresh() {
-      refreshAsync(false)
+      void refreshAsync(false)
     },
     openPanel() {
-      refreshAsync(true)
+      void refreshAsync(true)
     },
     dispose() {
       disposed = true
@@ -324,12 +313,6 @@ export function mountUiSurface(options: { ctx: unknown; getSnapshot: () => Promi
       } catch {}
       try {
         statusHandle?.dispose()
-      } catch {}
-      try {
-        if (!panelHandle) surface.removePanel?.(PANEL_ID)
-      } catch {}
-      try {
-        if (!statusHandle) surface.clearStatus?.(STATUS_ID)
       } catch {}
     },
   }
