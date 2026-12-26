@@ -63,6 +63,7 @@
 
 ### Changed
 
+- **Changed**: Switch license from Apache-2.0 to Apache 2.0-NC (source-available, No Claude exclusion; see LICENSE).
 - devDeps `@deepseek-ai/*` closure ride: `0.2.2-rc.1` → `0.2.2-rc.2` (15 packages: agent, attachment, brand, commands, llm, scope, sandbox, session, settings, skill, system-prompt, timeout, tools, user-approval, util-values; `dsh-invariants` stays `0.2.0-rc.2`). Peer-dependency floors untouched (the host preflight's `includePrerelease` semantics already satisfy the new rc).
 - **New devDep `@deepseek-ai/dsh-error` `0.2.2-rc.2`** — the rc.2 closure's first release of this package; `dsh-llm@0.2.2-rc.2` peer-demands it exactly and its `lib/index.js` imports it statically, so under `.npmrc` `legacy-peer-deps=true` (no peer auto-install) the test tree failed with `ERR_MODULE_NOT_FOUND` on the first rc.2 run. Dev-only, pinned to the closure version per the dev-pin-rides-the-closure precedent. No source change.
 - Lockfile re-resolved on the official registry. Full suite against the rc.2 dev closure: tsc check clean, 543 pass / 0 fail / 1 skipped (the corpus-replay test skips by design without a local `~/.dsh/sessions` corpus), real-host smoke boot PASS under dsh `0.2.2-rc.2`.
