@@ -1,6 +1,6 @@
 {
   "name": "@aiwayds/dsh-topics-memory",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "description": "Topic memory for dsh — edited, not accumulated; local, git-traceable, budgeted injection.",
   "type": "module",
   "main": "lib/index.js",
