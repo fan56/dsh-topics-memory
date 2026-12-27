@@ -12,6 +12,8 @@ export const TopicsConfig = z.object({
   repo: z.string().default('').volatile(),
   /** Master switch for per-turn injection. */
   autoInject: z.boolean().default(true).volatile(),
+  /** Show the Topics Memory entry in the left sidebar panel list. */
+  showInSidebar: z.boolean().default(true).volatile(),
   /** Skip re-injecting topics already injected earlier in the same session. */
   injectDedup: z.boolean().default(true).volatile(),
   /** Skip re-injecting topics distilled from the CURRENT session's own turns
@@ -133,6 +135,9 @@ export const TopicsConfig = z.object({
 export type TopicsConfigValue = {
   repo: string
   autoInject: boolean
+  /** Show the Topics Memory entry in the left sidebar panel list. Optional in
+   *  this TS view for compatibility; CONFIG_DEFAULTS supplies `true`. */
+  showInSidebar?: boolean
   injectDedup: boolean
   suppressEcho: boolean
   topK: number
@@ -185,6 +190,7 @@ export type TopicsConfigValue = {
 export const CONFIG_DEFAULTS: TopicsConfigValue = {
   repo: '',
   autoInject: true,
+  showInSidebar: true,
   injectDedup: true,
   suppressEcho: true,
   topK: 4,
@@ -237,6 +243,7 @@ export const CONFIG_CHOICES: Partial<Record<ConfigKey, readonly string[]>> = {
 export const CONFIG_KEYS = [
   'repo',
   'autoInject',
+  'showInSidebar',
   'injectDedup',
   'suppressEcho',
   'topK',
@@ -292,6 +299,7 @@ export function parseConfigValue(key: ConfigKey, raw: string): boolean | number 
       return raw
     }
     case 'autoInject':
+    case 'showInSidebar':
     case 'injectDedup':
     case 'suppressEcho':
     case 'autoObserve':

@@ -54,6 +54,8 @@ export interface PanelClientContext {
   slots: SlotsService
   connection: PanelConnection
   effect(effect: () => (() => void) | void, name?: string): unknown
+  /** Optional Cordis service lookup (used to invoke `layout.selectPanel` when present). */
+  get?(key: string): unknown
   /** Cordis dynamic dependency seam; the panel stays mounted while configForms is absent. */
   inject?(
     deps: readonly string[],
@@ -99,15 +101,26 @@ export type ConfigSettingOp =
   | { op: 'set'; path: readonly string[]; value: string | number | boolean }
   | { op: 'unset'; path: readonly string[] }
 
+export interface ConfigFormSnapshotLike {
+  status?: string
+  value?: Record<string, unknown> | undefined
+  revision?: number | undefined
+  writable?: boolean
+}
+
 export interface ConfigFormLike {
-  set(field: string, value: unknown): Promise<boolean>
+  set?(field: string, value: unknown): Promise<boolean>
   /** One queued, revision-fenced namespace mutation (host config-form.ts:129). */
   mutate(ops: readonly ConfigSettingOp[], expectedRevision?: number): Promise<boolean>
+  /** Live snapshot of this settings namespace when provided by ui-settings. */
+  getSnapshot?(): ConfigFormSnapshotLike
+  /** Observe snapshot replacements; returns an unsubscribe callback. */
+  subscribe?(listener: () => void): () => void
 }
 
 /** Host settings transport service (`configForms`, injected by the shell's apply). */
 export interface ConfigFormsService {
-  get(entryId: string): ConfigFormLike
+  get(entryId: string): ConfigFormLike | null | undefined
 }
 
 /** Cross-tab deep-locate params the shell forwards to the activated tab's initial mount (T13). */
@@ -129,7 +142,15 @@ export interface TabRegistration {
    * in each tab module. `params` carries the activateTab deep-locate payload
    * (e.g. `{ topicId }`) on the mount caused by a cross-tab activation.
    */
-  render(props: { tab: TabRegistration; connection: PanelConnection; params?: TabActivateParams }): unknown
+  render(props: {
+    tab: TabRegistration
+    connection: PanelConnection
+    params?: TabActivateParams
+    /** True when hosted inside Plugin Detail `plugins.bundle.config` (no nested scroll or duplicate title). */
+    embedded?: boolean
+    /** Optional action to open the main Topics Memory panel (e.g. via `layout.selectPanel`). */
+    onOpenPanel?: () => void
+  }): unknown
 }
 
 /** The runtime surface the shell passes to every tab module factory (values only — tab modules import types alone). */
@@ -155,4 +176,10 @@ export interface TabContext {
    * raw settings wire while it is unset.
    */
   configForms?: ConfigFormsService
+  /**
+   * Notified by the config tab after a raw settings/mutate RPC fallback write
+   * succeeds, so the shell's reactive sidebar visibility stays live even when
+   * `configForms` is unavailable.
+   */
+  onConfigWritten?: (changes: readonly { key: string; value: string | number | boolean }[]) => void
 }

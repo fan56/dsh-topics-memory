@@ -459,15 +459,250 @@ test('panel client: missing configForms does not block panel apply', () => {
   const plugin = loadClientPlugin()
   assert.deepEqual(Array.from(plugin.inject), ['slots', 'connection'])
   const slots = []
+  const registered = []
   plugin.apply({
     slots: {
-      inject(name) { slots.push(name) },
-      register() { throw new Error('slot owner is deferred') },
+      inject(name, factory) {
+        slots.push(name)
+        return factory()
+      },
+      register(options) {
+        registered.push(options)
+        return () => {}
+      },
     },
     connection: {},
     effect() {},
   })
-  assert.deepEqual(slots, ['main', 'sidebar.panellist'])
+  assert.deepEqual(slots, ['main', 'plugins.bundle.config', 'sidebar.panellist'])
+  const bundleEntry = registered.find(entry => entry.name === 'plugins.bundle.config')
+  assert.ok(bundleEntry)
+  assert.equal(bundleEntry.name, 'plugins.bundle.config')
+  assert.equal(bundleEntry.key, '@aiwayds/dsh-topics-memory')
+})
+
+test('panel client: plugins.bundle.config handles undefined form and opens main panel via layout', () => {
+  let bundleConfigComponent
+  let configTabProps
+  const selectedPanels = []
+  const hookHarness = createHookHarness()
+  let registration
+  vm.runInNewContext(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), {
+    __ModuleLoader__: { load(entry) { registration = entry } },
+  })
+  class Component {
+    constructor(props) { this.props = props; this.state = { failed: false } }
+    render() { return this.props.children }
+  }
+  const plugin = registration.factory(() => ({
+    Component,
+    createElement(type, props, ...children) { return { type, props: props ?? {}, children } },
+    ...hookHarness.React,
+  }))
+  plugin.apply({
+    get(key) {
+      return key === 'layout' ? { selectPanel: id => selectedPanels.push(id) } : undefined
+    },
+    slots: {
+      inject(_name, factory) { return factory() },
+      register(options, component) {
+        if (options.name === 'plugins.bundle.config') bundleConfigComponent = component
+        return () => {}
+      },
+    },
+    connection: {},
+    effect() {},
+  })
+  assert.equal(typeof bundleConfigComponent, 'function')
+  assert.equal(bundleConfigComponent({ view: 'summary', form: undefined }), null)
+  const tree = hookHarness.render(() => bundleConfigComponent({ view: 'page', form: undefined }))
+  assert.equal(tree.props.className, 'tmm-panel tmm-embedded')
+  const boundary = tree.children[0]
+  configTabProps = boundary.children[0].props
+  assert.equal(configTabProps.embedded, true)
+  assert.equal(typeof configTabProps.onOpenPanel, 'function')
+  configTabProps.onOpenPanel()
+  assert.deepEqual(selectedPanels, ['topics-memory'])
+
+  // Also tolerates being called with no props at all.
+  const bareTree = hookHarness.render(() => bundleConfigComponent())
+  assert.equal(bareTree.props.className, 'tmm-panel tmm-embedded')
+})
+
+test('panel client: sidebar.panellist tracks live showInSidebar snapshots while main stays registered', () => {
+  const listeners = new Set()
+  let snapshot = { status: 'loading', value: undefined }
+  const form = {
+    getSnapshot: () => snapshot,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    mutate: async () => true,
+  }
+  const emit = next => {
+    snapshot = next
+    for (const listener of [...listeners]) listener()
+  }
+
+  const events = []
+  const active = new Set()
+  let seq = 0
+  const plugin = loadClientPlugin()
+  plugin.apply({
+    slots: {
+      inject(name, factory) {
+        const cleanup = factory()
+        return () => { if (typeof cleanup === 'function') cleanup() }
+      },
+      register(options) {
+        const id = `${options.name}#${++seq}`
+        active.add(options.name)
+        events.push(`mount:${options.name}`)
+        return () => {
+          active.delete(options.name)
+          events.push(`dispose:${options.name}`)
+        }
+      },
+    },
+    connection: {},
+    effect(fn) { return fn() },
+    inject(_deps, cb) {
+      cb({
+        configForms: { get: ns => (ns === 'dsh-topics-memory' ? form : undefined) },
+        effect(fn) { return fn() },
+      })
+    },
+  })
+
+  // Fail-open while loading.
+  assert.ok(active.has('main'))
+  assert.ok(active.has('plugins.bundle.config'))
+  assert.ok(active.has('sidebar.panellist'))
+
+  // Error snapshot stays fail-open.
+  emit({ status: 'error', value: { showInSidebar: false } })
+  assert.ok(active.has('sidebar.panellist'))
+
+  // Explicit false disposes sidebar.panellist immediately; main stays registered.
+  emit({ status: 'ready', value: { showInSidebar: false } })
+  assert.ok(active.has('main'))
+  assert.ok(active.has('plugins.bundle.config'))
+  assert.equal(active.has('sidebar.panellist'), false)
+
+  // Explicit true remounts sidebar.panellist immediately.
+  emit({ status: 'ready', value: { showInSidebar: true } })
+  assert.ok(active.has('main'))
+  assert.ok(active.has('sidebar.panellist'))
+  assert.deepEqual(events.filter(e => e.includes('sidebar.panellist')), [
+    'mount:sidebar.panellist',
+    'dispose:sidebar.panellist',
+    'mount:sidebar.panellist',
+  ])
+})
+
+test('panel client: showInSidebar starts hidden when initial snapshot is false', () => {
+  const form = {
+    getSnapshot: () => ({ status: 'ready', value: { showInSidebar: false } }),
+    subscribe: () => () => {},
+    mutate: async () => true,
+  }
+  const active = new Set()
+  const plugin = loadClientPlugin()
+  plugin.apply({
+    slots: {
+      inject(_name, factory) { return factory() },
+      register(options) {
+        active.add(options.name)
+        return () => { active.delete(options.name) }
+      },
+    },
+    connection: {},
+    effect(fn) { return fn() },
+    inject(_deps, cb) {
+      cb({
+        configForms: { get: ns => (ns === 'dsh-topics-memory' ? form : undefined) },
+        effect(fn) { return fn() },
+      })
+    },
+  })
+  assert.ok(active.has('main'))
+  assert.ok(active.has('plugins.bundle.config'))
+  assert.equal(active.has('sidebar.panellist'), false)
+})
+
+test('panel client: showInSidebar switch saves immediately and fallback notifies listener', async () => {
+  const mutations = []
+  const notified = []
+  const form = {
+    getSnapshot: () => ({ status: 'ready', value: { showInSidebar: true } }),
+    subscribe: () => () => {},
+    async mutate(ops) {
+      mutations.push(ops)
+      return true
+    },
+  }
+  const harness = createHookHarness()
+  const ctx = {
+    React: harness.React,
+    h: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    strokeIcon: () => null,
+    iconSize: () => 14,
+    configForms: { get: () => form },
+    onConfigWritten: changes => notified.push(changes),
+    async fetchPanelData() {
+      return {
+        keyCount: 2,
+        keys: [
+          { key: 'showInSidebar', displayKey: 'show-in-sidebar', type: 'boolean', defaultValue: true, value: true, choices: ['on', 'off'], group: 'interface', warning: null },
+          { key: 'topK', displayKey: 'top-k', type: 'number', defaultValue: 4, value: 2, choices: null, group: 'general', warning: null },
+        ],
+      }
+    },
+  }
+  const tab = createConfigTab(ctx)
+  const opened = []
+  const render = (runEffects = false) => harness.render(
+    () => tab.render({ tab, connection: {}, embedded: true, onOpenPanel: () => opened.push('open') }),
+    runEffects,
+  )
+  render(true)
+  await flushAsync()
+  const tree = render()
+  const sw = findElement(tree, el => el.props?.id === 'tmm-config-showInSidebar')
+  assert.ok(sw, 'showInSidebar switch must render in top interface card')
+  assert.equal(sw.props['aria-checked'], 'true')
+  // Must appear once (not duplicated in the editable grid or read-only table).
+  assert.equal(collectElements(tree, el => el.props?.id === 'tmm-config-showInSidebar').length, 1)
+  // Embedded mode wraps the read-only table in <details> and exposes the open-panel button.
+  assert.ok(findElement(tree, el => el.type === 'details' && el.props?.className === 'tmm-config-details'))
+  const openBtn = findElement(tree, el => el.props?.className === 'tmm-config-open')
+  assert.ok(openBtn)
+  openBtn.props.onClick()
+  assert.deepEqual(opened, ['open'])
+
+  sw.props.onClick()
+  await flushAsync()
+  assert.deepEqual(mutations, [[{ op: 'set', path: ['showInSidebar'], value: false }]])
+  assert.deepEqual(notified, [[{ key: 'showInSidebar', value: false, type: 'boolean' }]])
+
+  // Raw RPC fallback also notifies onConfigWritten.
+  const fallbackNotified = []
+  await writeConfigChanges(
+    { onConfigWritten: changes => fallbackNotified.push(changes) },
+    {
+      rpc: {
+        async call(_ch, method) {
+          if (method === 'settings/describe') {
+            return { ok: true, value: { writable: true, namespaces: [{ ns: 'dsh-topics-memory', revision: 1 }] } }
+          }
+          return { ok: true, value: { revision: 2 } }
+        },
+      },
+    },
+    [{ key: 'showInSidebar', value: false, type: 'boolean' }],
+  )
+  assert.deepEqual(fallbackNotified, [[{ key: 'showInSidebar', value: false, type: 'boolean' }]])
 })
 
 class MockSlots extends Service {

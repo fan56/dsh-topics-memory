@@ -72,6 +72,7 @@ void (function topicsMemoryPanel() {
   const PANEL_ORDER = 70
 
   const PANEL_RPC_NAMESPACE = 'topics-memory'
+  const SETTINGS_NAMESPACE = 'dsh-topics-memory'
 
   const loader = (globalThis as { __ModuleLoader__?: ModuleLoader }).__ModuleLoader__
   if (loader === undefined) return
@@ -186,6 +187,7 @@ void (function topicsMemoryPanel() {
 .tmm-refresh{appearance:none;border:1px solid var(--tmm-border);background:var(--tmm-bg-elev);color:var(--tmm-text);font:inherit;font-size:12px;line-height:1.4;padding:5px 12px;border-radius:var(--tmm-radius-sm);cursor:pointer}
 .tmm-refresh:hover:not(:disabled){border-color:var(--tmm-accent);color:var(--tmm-accent)}
 .tmm-refresh:disabled{cursor:wait;opacity:.5}
+.tmm-panel.tmm-embedded{height:auto;overflow:visible;background:transparent}
 `
 
       /**
@@ -244,10 +246,13 @@ void (function topicsMemoryPanel() {
         // authoritative light/dark signal; color sampling is the fallback for
         // hosts without ui-theme.
         const root = doc.documentElement as { getAttribute?(name: string): string | null } | undefined
+        const body = doc.body as { hasAttribute?(name: string): boolean } | undefined
         const source = typeof root?.getAttribute === 'function' ? root.getAttribute('data-ds-theme-source') : null
+        const hasBodyDark = typeof body?.hasAttribute === 'function' && body.hasAttribute('data-ds-dark-theme')
         const darkQuery = view.matchMedia?.('(prefers-color-scheme: dark)')
         let dark: boolean
-        if (source === 'dark') dark = true
+        if (hasBodyDark) dark = true
+        else if (source === 'dark') dark = true
         else if (source === 'light') dark = false
         else if (darkQuery !== undefined) dark = darkQuery.matches
         else {
@@ -309,6 +314,31 @@ void (function topicsMemoryPanel() {
         createPipelineTab(tabContext),
       ]
 
+      /** Keep a scoped root element aligned with the host light/dark theme. */
+      function useHostThemeEffect(rootRef: { current: PanelThemeTarget | null }): void {
+        React.useEffect(() => {
+          const el = rootRef.current
+          if (el === null) return
+          applyHostTheme(el)
+          const doc = (globalThis as { document?: PanelDocument }).document
+          const view = doc?.defaultView
+          const observerCtor = doc === undefined || view === undefined || view === null ? undefined : view.MutationObserver
+          const onThemeChange = (): void => { applyHostTheme(el) }
+          const cleanupMq = view?.matchMedia?.('(prefers-color-scheme: dark)')
+          if (cleanupMq?.addEventListener !== undefined) cleanupMq.addEventListener('change', onThemeChange)
+          if (doc === undefined || view === undefined || view === null || typeof observerCtor !== 'function') {
+            return () => { cleanupMq?.removeEventListener?.('change', onThemeChange) }
+          }
+          const observer = new observerCtor(onThemeChange)
+          observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['class', 'data-ds-theme-source'] })
+          observer.observe(doc.body, { attributes: true, attributeFilter: ['class', 'data-ds-dark-theme'] })
+          return () => {
+            observer.disconnect()
+            cleanupMq?.removeEventListener?.('change', onThemeChange)
+          }
+        }, [])
+      }
+
       /** The panel page: topbar + five switchable tabs, each loading through the shared RPC wrapper. */
       function TopicsMemoryPanel(props: { connection: PanelConnection }) {
         const [active, setActive] = React.useState(TABS[0]!.id)
@@ -325,26 +355,7 @@ void (function topicsMemoryPanel() {
         // Host theme sync: sample on mount (the plugin-level effect runs before
         // any panel exists), resample when the host flips its theme setting
         // (data-ds-theme-source / class) or the OS scheme changes under `system`.
-        React.useEffect(() => {
-          const el = rootRef.current
-          if (el === null) return
-          applyHostTheme(el)
-          const doc = (globalThis as { document?: PanelDocument }).document
-          const view = doc?.defaultView
-          const observerCtor = doc === undefined || view === undefined || view === null ? undefined : view.MutationObserver
-          const cleanupMq = view?.matchMedia?.('(prefers-color-scheme: dark)')
-          if (cleanupMq?.addEventListener !== undefined) cleanupMq.addEventListener('change', () => applyHostTheme(el))
-          if (doc === undefined || view === undefined || view === null || typeof observerCtor !== 'function') {
-            return () => { cleanupMq?.removeEventListener?.('change', () => applyHostTheme(el)) }
-          }
-          const observer = new observerCtor(() => { applyHostTheme(el) })
-          observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['class', 'data-ds-theme-source'] })
-          observer.observe(doc.body, { attributes: true, attributeFilter: ['class'] })
-          return () => {
-            observer.disconnect()
-            cleanupMq?.removeEventListener?.('change', () => applyHostTheme(el))
-          }
-        }, [])
+        useHostThemeEffect(rootRef)
         return h('div', { className: 'tmm-panel', ref: rootRef },
           h('header', { className: 'tmm-topbar' },
             h('div', { className: 'tmm-title' }, h(PanelIcon, { size: 16 }), h('h1', { className: 'tmm-h1' }, PANEL_LABEL)),
@@ -369,10 +380,64 @@ void (function topicsMemoryPanel() {
       const inject = ['slots', 'connection']
 
       /**
-       * Register the navigation entry and the panel.
+       * Register the navigation entry, the main panel, and the Plugin Detail `设置` view.
        * @param ctx - browser services (`slots`/`connection` guaranteed by the inject list).
        */
       function apply(ctx: PanelClientContext): void {
+        let sidebarVisible = true
+        let sidebarDisposed = false
+        let sidebarMounted = false
+        let sidebarInjectDispose: (() => void) | null = null
+        let sidebarEntryDispose: (() => void) | null = null
+
+        function mountSidebar(): void {
+          if (sidebarDisposed || sidebarMounted) return
+          sidebarMounted = true
+          const returned = ctx.slots.inject('sidebar.panellist', () => {
+            if (sidebarDisposed || !sidebarVisible) return
+            const dispose = ctx.slots.register(
+              { name: 'sidebar.panellist', id: PANEL_ID, label: PANEL_LABEL, order: PANEL_ORDER },
+              PanelIcon,
+            )
+            sidebarEntryDispose = typeof dispose === 'function' ? dispose : null
+            return () => {
+              if (sidebarEntryDispose === dispose) sidebarEntryDispose = null
+              if (typeof dispose === 'function') dispose()
+            }
+          })
+          sidebarInjectDispose = typeof returned === 'function' ? (returned as () => void) : null
+        }
+
+        function unmountSidebar(): void {
+          sidebarMounted = false
+          const inj = sidebarInjectDispose
+          sidebarInjectDispose = null
+          const entry = sidebarEntryDispose
+          sidebarEntryDispose = null
+          if (typeof inj === 'function') inj()
+          else if (typeof entry === 'function') entry()
+        }
+
+        function syncSidebarVisibility(visible: boolean): void {
+          sidebarVisible = visible
+          if (visible) mountSidebar()
+          else unmountSidebar()
+        }
+
+        const onConfigWritten = (changes: readonly { key: string; value: string | number | boolean }[]): void => {
+          for (const change of changes) {
+            if (change.key === 'showInSidebar' && typeof change.value === 'boolean') {
+              syncSidebarVisibility(change.value)
+            }
+          }
+        }
+        tabContext.onConfigWritten = onConfigWritten
+        ctx.effect(() => () => {
+          sidebarDisposed = true
+          unmountSidebar()
+          if (tabContext.onConfigWritten === onConfigWritten) tabContext.onConfigWritten = undefined
+        }, 'topics-memory: sidebar visibility')
+
         // Bind the host settings transport only from the dynamic inject scope.
         // Keeping it out of the static inject list lets the raw settings-wire
         // fallback serve hosts without ui-settings instead of blocking the panel.
@@ -380,11 +445,24 @@ void (function topicsMemoryPanel() {
           scope.effect(() => {
             const configForms = scope.configForms
             tabContext.configForms = configForms
+            const form = configForms?.get?.(SETTINGS_NAMESPACE)
+            const readVisible = (): boolean => {
+              const snap = form?.getSnapshot?.()
+              if (snap?.status === 'error') return true
+              return snap?.value?.showInSidebar !== false
+            }
+            syncSidebarVisibility(readVisible())
+            const unsubscribe = form?.subscribe?.(() => {
+              syncSidebarVisibility(readVisible())
+            })
             return () => {
+              unsubscribe?.()
               if (tabContext.configForms === configForms) tabContext.configForms = undefined
+              if (!sidebarDisposed) syncSidebarVisibility(true)
             }
           }, 'topics-memory: config forms')
         })
+
         // Scoped stylesheet; removed with the plugin fiber (registry precedent).
         ctx.effect(() => {
           const doc = (globalThis as { document?: PanelDocument }).document
@@ -395,19 +473,43 @@ void (function topicsMemoryPanel() {
           doc.head.append(style)
           return () => { style.remove() }
         }, 'topics-memory: panel style')
-        // Host theme following lives in TopicsMemoryPanel's mount effect: it
-        // samples on mount and resamples on host theme-class flips.
+
+        const configTab = TABS.find(tab => tab.id === 'config')!
+        function PluginBundleConfig(props: { view?: string; form?: unknown } | undefined) {
+          const rootRef = React.useRef<PanelThemeTarget | null>(null)
+          useHostThemeEffect(rootRef)
+          if (props?.view === 'summary') return null
+          const layout = ctx.get?.('layout') as { selectPanel?: (panelId: string) => void } | undefined
+          const onOpenPanel = typeof layout?.selectPanel === 'function'
+            ? () => { layout.selectPanel!(PANEL_ID) }
+            : undefined
+          return h('div', { className: 'tmm-panel tmm-embedded', ref: rootRef },
+            h(TabErrorBoundary, { key: 'bundle-config' },
+              h(configTab.render, {
+                key: 'bundle-config',
+                tab: configTab,
+                connection: ctx.connection,
+                embedded: true,
+                onOpenPanel,
+              })))
+        }
+
+        // Host theme following lives in each mounted root's effect: it samples
+        // on mount and resamples on host theme-class flips.
         // `slots.inject` rather than a bare `register`: the slot owners
-        // (ui-layout `main`, ui-sidebar `sidebar.panellist`) declare their
-        // slots when they mount, which can follow this activation.
+        // (ui-layout `main`, ui-plugin-manager `plugins.bundle.config`,
+        // ui-sidebar `sidebar.panellist`) declare their slots when they mount,
+        // which can follow this activation.
         ctx.slots.inject('main', () => ctx.slots.register(
           { name: 'main', key: PANEL_ID },
           () => h(TopicsMemoryPanel, { connection: ctx.connection }),
         ))
-        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register(
-          { name: 'sidebar.panellist', id: PANEL_ID, label: PANEL_LABEL, order: PANEL_ORDER },
-          PanelIcon,
+        ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register(
+          { name: 'plugins.bundle.config', key: PACKAGE },
+          PluginBundleConfig,
         ))
+        // Default fail-open mount when configForms is absent or still loading.
+        if (sidebarVisible) mountSidebar()
       }
 
       return { inject, apply }
