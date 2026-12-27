@@ -20,7 +20,9 @@ import { recordPipelineEvent } from './pipeline-events.ts'
 // dsh-agent: 'model-selection', …). This plugin's distill call therefore
 // registers 'topics-memory' — consumers fall through unknown kinds by
 // contract, so hosts without the augmentation still render the message.
-declare module '@deepseek-ai/dsh-llm' {
+import type {} from '@deepseek-ai/dsh-llm/types'
+
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     /** Producer context contributed by the dsh-topics-memory plugin. */
     'topics-memory': { kind: 'topics-memory' }
