@@ -21,6 +21,7 @@ const SETTINGS_NAMESPACE = 'dsh-topics-memory'
  * wired (T1: both require service.invalidate after a settings write).
  */
 const EDITABLE_CONFIG_KEYS = [
+  'showInSidebar',
   'totalBudget',
   'topK',
   'perTopicBudget',
@@ -50,6 +51,7 @@ interface EditableConfigSpec {
 
 /** UI guardrails; host schema remains authoritative for persisted values. */
 const EDITABLE_CONFIG_SPECS: readonly EditableConfigSpec[] = [
+  { key: 'showInSidebar', kind: 'boolean', hint: '在左侧边栏显示「主题记忆」入口；关闭后仍可在插件详情页打开面板' },
   { key: 'totalBudget', kind: 'number', min: 0, step: 1, integer: true, hint: '注入总 token 预算' },
   { key: 'topK', kind: 'number', min: 0, max: 4, step: 1, integer: true, hint: '每轮注入条目上限（≤4）' },
   { key: 'perTopicBudget', kind: 'number', min: 0, step: 1, integer: true, hint: '单条目截断 token 数' },
@@ -64,6 +66,7 @@ const EDITABLE_CONFIG_SPECS: readonly EditableConfigSpec[] = [
 ]
 
 const EDITABLE_CONFIG_KEY_SET: ReadonlySet<string> = new Set(EDITABLE_CONFIG_KEYS)
+const GRID_EDITABLE_SPECS: readonly EditableConfigSpec[] = EDITABLE_CONFIG_SPECS.filter(spec => spec.key !== 'showInSidebar')
 
 interface ConfigKeyRow {
   key: string
@@ -72,6 +75,7 @@ interface ConfigKeyRow {
   defaultValue: ConfigPrimitive
   value: ConfigPrimitive
   choices: readonly string[] | null
+  group?: string | null
   warning?: string | null
 }
 
@@ -124,6 +128,7 @@ export function parseConfigData(input: unknown): ConfigData | null {
       defaultValue,
       value,
       choices: rawChoices == null ? null : [...rawChoices] as string[],
+      group: typeof candidate.group === 'string' ? candidate.group : null,
       warning: typeof candidate.warning === 'string' ? candidate.warning : null,
     })
   }
@@ -287,6 +292,7 @@ export async function writeConfigChanges(
       if (!await form.mutate(ops)) {
         throw new Error(`宿主拒绝写入：${changes.map(change => configDisplayKey(change.key)).join('、')}`)
       }
+      ctx.onConfigWritten?.(changes)
       return
     }
   }
@@ -299,6 +305,7 @@ export async function writeConfigChanges(
   if (!isConfigRecord(result.value) || typeof result.value.revision !== 'number' || !Number.isFinite(result.value.revision)) {
     throw new Error('settings/mutate 响应缺少 revision')
   }
+  ctx.onConfigWritten?.(changes)
 }
 
 function applyChangesToData(data: ConfigData, changes: readonly ConfigChange[]): ConfigData {
@@ -348,22 +355,56 @@ const CONFIG_CSS = `
 .tmm-panel .tmm-config-table td:first-child{color:var(--tmm-text);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .tmm-panel .tmm-config-table code{color:var(--tmm-accent);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .tmm-panel .tmm-config-choices{display:block;margin-top:2px;color:var(--tmm-text-faint);font-size:10px}
+.tmm-panel .tmm-config-interface-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.tmm-panel .tmm-config-interface-meta{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 200px}
+.tmm-panel .tmm-config-interface-actions{display:flex;align-items:center;gap:10px;flex:none;flex-wrap:wrap}
+.tmm-panel .tmm-config-open{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--tmm-border);border-radius:var(--tmm-radius-sm);background:var(--tmm-bg);color:var(--tmm-text);padding:5px 12px;font:inherit;font-size:12px;cursor:pointer}
+.tmm-panel .tmm-config-open:hover{border-color:var(--tmm-accent);color:var(--tmm-accent)}
+.tmm-panel .tmm-config-details-summary{display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--tmm-text);font-size:13px;font-weight:600;list-style:none}
+.tmm-panel .tmm-config-details-summary::-webkit-details-marker{display:none}
+.tmm-panel .tmm-config-details[open] .tmm-config-details-summary{margin-bottom:12px}
+.tmm-panel.tmm-embedded{height:auto;overflow:visible;background:transparent}
+.tmm-panel.tmm-embedded .tmm-config{max-width:none;gap:12px}
+.tmm-panel.tmm-embedded .tmm-config-card{padding:14px 16px}
+.tmm-panel.tmm-embedded .tmm-config-form{grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px 20px}
 @media(max-width:720px){.tmm-panel .tmm-config-form{grid-template-columns:1fr}.tmm-panel .tmm-config-savebar{align-items:flex-start;flex-direction:column}}
 `
 
+function readSidebarVisibleFromForms(ctx: ConfigTabContext): boolean | undefined {
+  const form = ctx.configForms?.get?.(SETTINGS_NAMESPACE)
+  const snap = form?.getSnapshot?.()
+  if (snap === undefined || snap.status === 'error' || snap.value === undefined) return undefined
+  if (typeof snap.value.showInSidebar === 'boolean') return snap.value.showInSidebar
+  return true
+}
+
 /** Body of the 配置 tab: real route data, safe form writes, full read-only table. */
-function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistration; connection: PanelConnection }) {
+function createConfigTabBody(
+  ctx: ConfigTabContext,
+  props: {
+    tab: TabRegistration
+    connection: PanelConnection
+    embedded?: boolean
+    onOpenPanel?: () => void
+  },
+) {
   const h = ctx.h
   const React = ctx.React
   const tab = props.tab
+  const embedded = props.embedded === true
+  const initialSidebar = readSidebarVisibleFromForms(ctx) ?? true
   const [state, setState] = React.useState<TabLoadState>({ status: 'loading' })
   const [drafts, setDrafts] = React.useState<Record<string, ConfigDraftValue>>({})
   const [dirtyKeys, setDirtyKeys] = React.useState<ReadonlySet<string>>(new Set())
   const [saveStatus, setSaveStatus] = React.useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [saveMessage, setSaveMessage] = React.useState('')
+  const [sidebarVisible, setSidebarVisible] = React.useState<boolean>(initialSidebar)
+  const [sidebarStatus, setSidebarStatus] = React.useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [sidebarMessage, setSidebarMessage] = React.useState('')
   const mounted = React.useRef(true)
   const requestSeq = React.useRef(0)
   const saving = React.useRef(false)
+  const sidebarSaving = React.useRef(false)
   const draftsRef = React.useRef(drafts)
   const dirtyRef = React.useRef(dirtyKeys)
   const dataRef = React.useRef<ConfigData | undefined>(undefined)
@@ -383,6 +424,10 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
         dirtyRef.current = reconciled.dirtyKeys
         setDrafts(reconciled.drafts)
         setDirtyKeys(reconciled.dirtyKeys)
+        const liveSidebar = readSidebarVisibleFromForms(ctx)
+        const rowSidebar = data.keys.find(row => row.key === 'showInSidebar')?.value
+        if (liveSidebar !== undefined) setSidebarVisible(liveSidebar)
+        else if (typeof rowSidebar === 'boolean') setSidebarVisible(rowSidebar)
         setState({ status: 'ready', data })
         return true
       }
@@ -397,9 +442,16 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
   React.useEffect(() => {
     mounted.current = true
     void refresh()
+    const form = ctx.configForms?.get?.(SETTINGS_NAMESPACE)
+    const unsubscribe = form?.subscribe?.(() => {
+      if (!mounted.current) return
+      const live = readSidebarVisibleFromForms(ctx)
+      if (live !== undefined) setSidebarVisible(live)
+    })
     return () => {
       mounted.current = false
       requestSeq.current += 1
+      unsubscribe?.()
     }
   }, [])
 
@@ -482,6 +534,73 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
     }
   }
 
+  async function toggleSidebar(): Promise<void> {
+    if (sidebarSaving.current) return
+    const next = !sidebarVisible
+    sidebarSaving.current = true
+    setSidebarStatus('saving')
+    setSidebarMessage(next ? '正在显示左侧边栏入口…' : '正在隐藏左侧边栏入口…')
+    try {
+      await writeConfigChanges(ctx, props.connection, [{ key: 'showInSidebar', value: next, type: 'boolean' }])
+      if (!mounted.current) return
+      setSidebarVisible(next)
+      setDrafts({ ...draftsRef.current, showInSidebar: next })
+      if (dataRef.current !== undefined) {
+        const nextData = applyChangesToData(dataRef.current, [{ key: 'showInSidebar', value: next, type: 'boolean' }])
+        dataRef.current = nextData
+        setState({ status: 'ready', data: nextData })
+      }
+      setSidebarStatus('saved')
+      setSidebarMessage(next ? '已显示在左侧边栏' : '已从左侧边栏隐藏')
+    } catch (error) {
+      if (!mounted.current) return
+      const live = readSidebarVisibleFromForms(ctx)
+      if (live !== undefined) setSidebarVisible(live)
+      setSidebarStatus('error')
+      setSidebarMessage(`保存失败：${configErrorMessage(error)}`)
+    } finally {
+      sidebarSaving.current = false
+    }
+  }
+
+  const sidebarMsgClass = sidebarStatus === 'error'
+    ? 'tmm-config-message is-error'
+    : sidebarStatus === 'saved' ? 'tmm-config-message is-saved' : 'tmm-config-message'
+  const interfaceCard = h('section', { className: 'tmm-config-card', 'aria-labelledby': 'tmm-config-interface-title' },
+    h('div', { className: 'tmm-config-interface-row' },
+      h('div', { className: 'tmm-config-interface-meta' },
+        h('label', { className: 'tmm-config-label', id: 'tmm-config-interface-title', htmlFor: 'tmm-config-showInSidebar' },
+          h('code', null, 'show-in-sidebar'),
+          h('span', { className: 'tmm-config-default' }, '默认 on'),
+        ),
+        h('span', { className: 'tmm-config-hint' }, '在左侧边栏显示「主题记忆」入口；关闭后仍可在此打开面板'),
+        sidebarMessage === '' ? null : h('span', {
+          className: sidebarMsgClass,
+          role: sidebarStatus === 'error' ? 'alert' : 'status',
+        }, sidebarMessage),
+      ),
+      h('div', { className: 'tmm-config-interface-actions' },
+        typeof props.onOpenPanel === 'function'
+          ? h('button', {
+              type: 'button',
+              className: 'tmm-config-open',
+              onClick: () => { props.onOpenPanel?.() },
+            }, '打开主题记忆面板')
+          : null,
+        h('button', {
+          id: 'tmm-config-showInSidebar',
+          type: 'button',
+          role: 'switch',
+          'aria-checked': sidebarVisible ? 'true' : 'false',
+          'aria-label': 'show-in-sidebar',
+          className: `tmm-config-switch${sidebarVisible ? ' is-on' : ''}`,
+          disabled: sidebarStatus === 'saving',
+          onClick: () => { void toggleSidebar() },
+        }),
+      ),
+    ),
+  )
+
   const statusText = state.status === 'loading'
     ? '加载中…'
     : state.status === 'ready' ? '数据已加载' : '刷新失败'
@@ -504,9 +623,10 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
       ? '加载中…'
       : state.error ?? '未知错误'
     return h('div', { className: 'tmm-config' },
+      interfaceCard,
       toolbar,
       h('div', { className: 'tmm-placeholder' },
-        h('h2', { className: 'tmm-placeholder-title' }, tab.title),
+        embedded ? null : h('h2', { className: 'tmm-placeholder-title' }, tab.title),
         h('p', { className: 'tmm-placeholder-note' }, note),
         saveMessage === '' ? null : h('span', {
           className: messageClass, role: saveStatus === 'error' ? 'alert' : 'status',
@@ -516,13 +636,34 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
   }
 
   const data = state.data as ConfigData
-  const editableRows = EDITABLE_CONFIG_SPECS
+  const editableRows = GRID_EDITABLE_SPECS
     .map(spec => ({ spec, row: data.keys.find(row => row.key === spec.key) }))
     .filter((entry): entry is { spec: EditableConfigSpec; row: ConfigKeyRow } => entry.row !== undefined)
   const readOnlyRows = data.keys.filter(row => !EDITABLE_CONFIG_KEY_SET.has(row.key))
   const warningCount = data.keys.filter(row => row.warning != null).length
 
+  const readOnlyTable = h('div', { className: 'tmm-config-table-wrap' },
+    h('table', { className: 'tmm-config-table' },
+      h('thead', null, h('tr', null,
+        h('th', null, '键名'),
+        h('th', null, '类型'),
+        h('th', null, '默认值'),
+        h('th', null, '当前值'),
+      )),
+      h('tbody', null, ...readOnlyRows.map(row => h('tr', { key: row.key },
+        h('td', null, row.displayKey),
+        h('td', null, row.type,
+          row.choices === null ? null : h('span', { className: 'tmm-config-choices' }, row.choices.map(choice => choice === '' ? "''" : choice).join(' | ')),
+        ),
+        h('td', null, h('code', null, configFormatValue(row.defaultValue))),
+        h('td', null, h('code', null, configFormatValue(row.value)),
+          row.warning == null ? null : h('span', { className: 'tmm-config-choices' }, row.warning)),
+      ))),
+    ),
+  )
+
   return h('div', { className: 'tmm-config' },
+    interfaceCard,
     toolbar,
     h('div', { className: 'tmm-config-note' },
       `共 ${data.keyCount} 键；${EDITABLE_CONFIG_KEYS.length} 个安全键可编辑，其余只读。`,
@@ -602,31 +743,23 @@ function createConfigTabBody(ctx: ConfigTabContext, props: { tab: TabRegistratio
         saveMessage === '' ? null : h('span', { className: messageClass, role: saveStatus === 'error' ? 'alert' : 'status' }, saveMessage),
       ),
     ),
-    h('section', { className: 'tmm-config-card', 'aria-labelledby': 'tmm-config-readonly-title' },
-      h('h3', { className: 'tmm-config-title', id: 'tmm-config-readonly-title' },
-        ctx.strokeIcon(14, [['path', { d: 'M3 5h18M3 12h18M3 19h18' }]]),
-        `其余键（只读，${readOnlyRows.length}）`,
-      ),
-      h('div', { className: 'tmm-config-table-wrap' },
-        h('table', { className: 'tmm-config-table' },
-          h('thead', null, h('tr', null,
-            h('th', null, '键名'),
-            h('th', null, '类型'),
-            h('th', null, '默认值'),
-            h('th', null, '当前值'),
-          )),
-          h('tbody', null, ...readOnlyRows.map(row => h('tr', { key: row.key },
-            h('td', null, row.displayKey),
-            h('td', null, row.type,
-              row.choices === null ? null : h('span', { className: 'tmm-config-choices' }, row.choices.map(choice => choice === '' ? "''" : choice).join(' | ')),
+    embedded
+      ? h('section', { className: 'tmm-config-card', 'aria-labelledby': 'tmm-config-readonly-title' },
+          h('details', { className: 'tmm-config-details' },
+            h('summary', { className: 'tmm-config-details-summary', id: 'tmm-config-readonly-title' },
+              ctx.strokeIcon(14, [['path', { d: 'M3 5h18M3 12h18M3 19h18' }]]),
+              `其余键（只读，${readOnlyRows.length}）`,
             ),
-            h('td', null, h('code', null, configFormatValue(row.defaultValue))),
-            h('td', null, h('code', null, configFormatValue(row.value)),
-              row.warning == null ? null : h('span', { className: 'tmm-config-choices' }, row.warning)),
-          ))),
+            readOnlyTable,
+          ),
+        )
+      : h('section', { className: 'tmm-config-card', 'aria-labelledby': 'tmm-config-readonly-title' },
+          h('h3', { className: 'tmm-config-title', id: 'tmm-config-readonly-title' },
+            ctx.strokeIcon(14, [['path', { d: 'M3 5h18M3 12h18M3 19h18' }]]),
+            `其余键（只读，${readOnlyRows.length}）`,
+          ),
+          readOnlyTable,
         ),
-      ),
-    ),
   )
 }
 

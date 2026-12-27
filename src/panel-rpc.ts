@@ -179,6 +179,11 @@ function failureOf(error: unknown): { code: string; message: string; details: Re
   }
 }
 
+/** Optional UI grouping metadata surfaced alongside each config key. */
+const CONFIG_KEY_GROUPS: Partial<Record<ConfigKey, string>> = {
+  showInSidebar: 'interface',
+}
+
 /**
  * Register the five real-data routes. Fired through `ctx.inject(['connection'])`
  * in index.ts. A seam-less context skips registration; a real duplicate path
@@ -286,6 +291,7 @@ export function registerPanelRpc(ctx: Context, data: PanelRpcData): void {
           defaultValue,
           value,
           choices,
+          group: CONFIG_KEY_GROUPS[key] ?? 'general',
           warning: invalid ? `配置值类型无效或非有限，已回退默认值 ${displayKey(key)}=${String(defaultValue)}` : null,
         }
       })
